@@ -184,6 +184,8 @@
       var uaOstinatoNextT = 0;
       var uaOstinatoStep = 0;
       var uaChoirBedVoices = [];
+      var uaFoundSpots = [];
+      var uaLockedTones = [];
       var uaChoirBuffers = {};
       var uaChoirLoopBuffers = {};
       var uaChoirDecodeStarted = false;
@@ -228,17 +230,70 @@
         updatePortalPosition();
       }
 
-      function updatePortalPosition() {
+      function computeBoundedPos(sx, sy) {
         var fw = uaStageEl.clientWidth || window.innerWidth || 640;
         var fh = uaStageEl.clientHeight || window.innerHeight || 520;
         var minX = Math.min(0.45, Math.max(0.14, (PORTAL_W * 0.5 + EDGE_PAD) / Math.max(200, fw)));
         var maxX = 1 - minX;
         var minY = Math.min(0.45, Math.max(0.16, (PORTAL_H * 0.5 + TOP_PAD) / Math.max(200, fh)));
         var maxY = 1 - Math.min(0.45, Math.max(0.16, (PORTAL_H * 0.5 + EDGE_PAD) / Math.max(200, fh)));
-        uaTX = minX + uaSeedX * (maxX - minX);
-        uaTY = minY + uaSeedY * (maxY - minY);
+        return {
+          x: minX + sx * (maxX - minX),
+          y: minY + sy * (maxY - minY)
+        };
+      }
+
+      function updatePortalPosition() {
+        var pos = computeBoundedPos(uaSeedX, uaSeedY);
+        uaTX = pos.x;
+        uaTY = pos.y;
         uaPortal.style.left = (uaTX * 100).toFixed(3) + '%';
         uaPortal.style.top = (uaTY * 100).toFixed(3) + '%';
+        for (var i = 0; i < uaFoundSpots.length; i++) {
+          var sp = computeBoundedPos(uaFoundSpots[i].seedX, uaFoundSpots[i].seedY);
+          uaFoundSpots[i].x = sp.x;
+          uaFoundSpots[i].y = sp.y;
+        }
+      }
+
+      function movePortalSpot() {
+        var minSep = 0.28;
+        var bestSX = randUnit();
+        var bestSY = randUnit();
+        var bestMinDist = -1;
+        for (var attempt = 0; attempt < 40; attempt++) {
+          var sx = randUnit();
+          var sy = randUnit();
+          var cand = computeBoundedPos(sx, sy);
+          var nearest = Infinity;
+          for (var i = 0; i < uaFoundSpots.length; i++) {
+            var d = Math.hypot(cand.x - uaFoundSpots[i].x, cand.y - uaFoundSpots[i].y);
+            if (d < nearest) nearest = d;
+          }
+          if (nearest >= minSep) {
+            bestSX = sx;
+            bestSY = sy;
+            break;
+          }
+          if (nearest > bestMinDist) {
+            bestMinDist = nearest;
+            bestSX = sx;
+            bestSY = sy;
+          }
+        }
+        uaSeedX = bestSX;
+        uaSeedY = bestSY;
+        updatePortalPosition();
+        if (uaPtrX >= 0 && uaPtrY >= 0) {
+          var dist = Math.hypot((uaPtrX - uaTX) / 0.35, (uaPtrY - uaTY) / 0.42);
+          uaProx = Math.max(0, Math.min(1, 1 - dist));
+          uaRelX = uaPtrX - uaTX;
+          uaRelY = uaPtrY - uaTY;
+          var rawDist = Math.hypot(uaRelX, uaRelY);
+          uaBeauty = Math.max(0, Math.min(1, Math.pow(1 - Math.min(1, rawDist / 0.55), 1.55) + (rawDist < 0.55 ? uaStage * 0.04 : 0)));
+          uaLagX = uaPtrX;
+          uaLagY = uaPtrY;
+        }
       }
 
       function postCelloMessage(msg) {
@@ -659,6 +714,94 @@
         uaChoirBedVoices = [];
       }
 
+      function releaseLockedTones(fadeSec) {
+        for (var i = 0; i < uaLockedTones.length; i++) {
+          uaLockedTones[i].stop(fadeSec);
+        }
+        uaLockedTones = [];
+      }
+
+      function addLockedTone(stage) {
+        if (!uaAudioCtx || !uaMasterGain) return;
+        var table = {
+          1: { freq: 146.83, lp: 540, gain: 0.062, lfo: 0.19 },
+          2: { freq: 220.00 * Math.pow(2.0, 2.0 / 1200.0), lp: 680, gain: 0.052, lfo: 0.23 },
+          3: { freq: CHOIR_J_FS4, lp: 880, gain: 0.044, lfo: 0.27 }
+        };
+        var spec = table[stage];
+        if (!spec) return;
+        try {
+          var ctx = uaAudioCtx;
+          var now = ctx.currentTime;
+          var oscA = ctx.createOscillator();
+          var oscB = ctx.createOscillator();
+          var oscS = ctx.createOscillator();
+          oscA.type = 'triangle';
+          oscB.type = 'triangle';
+          oscS.type = 'sine';
+          oscA.frequency.setValueAtTime(spec.freq, now);
+          oscB.frequency.setValueAtTime(spec.freq, now);
+          oscS.frequency.setValueAtTime(spec.freq, now);
+          oscA.detune.setValueAtTime(-2.2, now);
+          oscB.detune.setValueAtTime(2.2, now);
+
+          var gA = ctx.createGain(); gA.gain.value = 0.28;
+          var gB = ctx.createGain(); gB.gain.value = 0.28;
+          var gS = ctx.createGain(); gS.gain.value = 0.45;
+
+          var lp = ctx.createBiquadFilter();
+          lp.type = 'lowpass';
+          lp.frequency.setValueAtTime(spec.lp, now);
+          lp.Q.setValueAtTime(0.7, now);
+
+          var breathGain = ctx.createGain();
+          breathGain.gain.setValueAtTime(1.0, now);
+          var lfo = ctx.createOscillator();
+          var lfoAmp = ctx.createGain();
+          lfo.type = 'sine';
+          lfo.frequency.setValueAtTime(spec.lfo, now);
+          lfoAmp.gain.setValueAtTime(0.16, now);
+          lfo.connect(lfoAmp);
+          lfoAmp.connect(breathGain.gain);
+
+          var env = ctx.createGain();
+          env.gain.setValueAtTime(0.0001, now);
+          env.gain.linearRampToValueAtTime(spec.gain, now + 0.55);
+
+          oscA.connect(gA); gA.connect(lp);
+          oscB.connect(gB); gB.connect(lp);
+          oscS.connect(gS); gS.connect(lp);
+          lp.connect(breathGain);
+          breathGain.connect(env);
+          env.connect(uaMasterGain);
+
+          oscA.start(now);
+          oscB.start(now);
+          oscS.start(now);
+          lfo.start(now);
+
+          var stopped = false;
+          uaLockedTones.push({
+            stage: stage,
+            stop: function (fadeSec) {
+              if (stopped) return;
+              stopped = true;
+              var t = ctx.currentTime;
+              var f = Math.max(0.05, fadeSec || 0.7);
+              try {
+                env.gain.cancelScheduledValues(t);
+                env.gain.setValueAtTime(Math.max(env.gain.value, 0.0001), t);
+                env.gain.exponentialRampToValueAtTime(0.0001, t + f);
+                oscA.stop(t + f + 0.05);
+                oscB.stop(t + f + 0.05);
+                oscS.stop(t + f + 0.05);
+                lfo.stop(t + f + 0.05);
+              } catch (_) {}
+            }
+          });
+        } catch (_) {}
+      }
+
       function playChoirStage(stage) {
         if (uaMuted || !uaAudioCtx || !uaMasterGain) return;
         initChoirBus(uaAudioCtx);
@@ -669,9 +812,6 @@
           if (!playChoirSample(uaAudioCtx, 'a3', 0.42, 0.022)) {
             spawnFallbackChoirVoice(uaAudioCtx, 220.00, 0.075, 0.14, 0.9, 1.0, 360, 780, false);
           }
-          var b1 = startChoirBedSample(uaAudioCtx, 'd3', 0.105, 0.45) ||
-            spawnFallbackChoirVoice(uaAudioCtx, 146.83, 0.018, 0.35, 0, 0, 360, 780, true);
-          if (b1) uaChoirBedVoices.push(b1);
         } else if (stage === 2) {
           var s2 = [['d3', 146.83, 0.38, 0], ['a3', 220.00, 0.36, 0.018], ['fs4', CHOIR_J_FS4, 0.40, 0.036]];
           for (var i2 = 0; i2 < s2.length; i2++) {
@@ -679,9 +819,6 @@
               spawnFallbackChoirVoice(uaAudioCtx, s2[i2][1], 0.068, 0.14, 1.0, 1.1, 440, 960, false);
             }
           }
-          var b2 = startChoirBedSample(uaAudioCtx, 'a3', 0.092, 0.45) ||
-            spawnFallbackChoirVoice(uaAudioCtx, 220.00, 0.016, 0.35, 0, 0, 440, 960, true);
-          if (b2) uaChoirBedVoices.push(b2);
         } else if (stage === 3) {
           var s3 = [
             ['d3', 146.83, 0.32, 0],
@@ -695,11 +832,9 @@
               spawnFallbackChoirVoice(uaAudioCtx, s3[i3][1], 0.055, 0.14, 1.1, 1.2, 510, 1080, false);
             }
           }
-          var b3 = startChoirBedSample(uaAudioCtx, 'fs4', 0.082, 0.45) ||
-            spawnFallbackChoirVoice(uaAudioCtx, CHOIR_J_FS4, 0.014, 0.35, 0, 0, 510, 1080, true);
-          if (b3) uaChoirBedVoices.push(b3);
         } else if (stage === 4) {
           releaseChoirBed(0.9);
+          releaseLockedTones(0.9);
           var s4 = [
             ['d3', 146.83, 0.32, 0],
             ['a3', 220.00, 0.31, 0.018],
@@ -826,8 +961,12 @@
           var tcy = h * uaTY;
           var pcx = uaLagX >= 0 ? uaLagX * w : (uaPtrX >= 0 ? uaPtrX * w : -999);
           var pcy = uaLagY >= 0 ? uaLagY * h : (uaPtrY >= 0 ? uaPtrY * h : -999);
-          var warpOn = (uaBeauty > 0.16 || uaStage >= 1);
-          var warpAmt = Math.max(uaBeauty, uaStage * 0.22);
+          var warpOn = (uaBeauty > 0.16 || uaStage === 3);
+          var warpAmt = Math.max(uaBeauty, uaStage === 3 ? 0.66 : 0);
+          var lockedPx = [];
+          for (var ls = 0; ls < uaFoundSpots.length; ls++) {
+            lockedPx.push([w * uaFoundSpots[ls].x, h * uaFoundSpots[ls].y]);
+          }
           for (var y = 0; y < h; y++) {
             for (var x = 0; x < w; x++) {
               var i = (y * w + x) * 4;
@@ -838,6 +977,14 @@
                 var pRad = 26 + uaBowSpeed * 28 + uaBeauty * 18;
                 if (pd < pRad) {
                   a += (pRad - pd) * (0.65 + uaProx * 1.6 + uaBowSpeed * 1.6) * Math.random();
+                }
+              }
+              for (var lk = 0; lk < lockedPx.length; lk++) {
+                var ld = Math.hypot(x - lockedPx[lk][0], y - lockedPx[lk][1]);
+                var lRad = 32;
+                if (ld < lRad) {
+                  var lw = 0.55 + 0.45 * Math.sin(ld * 0.24 - frameCount * 0.065 + lk * 1.4);
+                  a += (lRad - ld) * 0.62 * lw * Math.random();
                 }
               }
               if (warpOn) {
@@ -865,8 +1012,54 @@
 
         uaFxCtx.clearRect(0, 0, fw, fh);
         if (uaStage < 4) {
-          if (uaBeauty > 0.24 || uaStage >= 1) {
-            var sAlpha = Math.min(0.32, Math.max(0, uaBeauty - 0.20) * 0.34 + uaStage * 0.05);
+          // Persistent locked spots stay visibly alive (harmonic threads + pulsing rings + filaments)
+          if (uaFoundSpots.length >= 2) {
+            uaFxCtx.strokeStyle = 'rgba(15,15,15,0.12)';
+            uaFxCtx.lineWidth = 0.85;
+            uaFxCtx.beginPath();
+            uaFxCtx.moveTo(fw * uaFoundSpots[0].x, fh * uaFoundSpots[0].y);
+            for (var fi = 1; fi < uaFoundSpots.length; fi++) {
+              uaFxCtx.lineTo(fw * uaFoundSpots[fi].x, fh * uaFoundSpots[fi].y);
+            }
+            if (uaFoundSpots.length === 3) {
+              uaFxCtx.closePath();
+            }
+            uaFxCtx.stroke();
+          }
+          for (var li = 0; li < uaFoundSpots.length; li++) {
+            var sp = uaFoundSpots[li];
+            var sxp = fw * sp.x;
+            var syp = fh * sp.y;
+            var pulse = 0.5 + 0.5 * Math.sin(frameCount * (0.055 + li * 0.015) + li * 1.7);
+            uaFxCtx.strokeStyle = 'rgba(15,15,15,' + (0.12 + 0.14 * pulse).toFixed(3) + ')';
+            uaFxCtx.lineWidth = 1;
+            uaFxCtx.beginPath();
+            uaFxCtx.arc(sxp, syp, 18 + 10 * pulse, 0, Math.PI * 2);
+            uaFxCtx.stroke();
+            uaFxCtx.strokeStyle = 'rgba(15,15,15,' + (0.08 + 0.09 * pulse).toFixed(3) + ')';
+            uaFxCtx.lineWidth = 0.8;
+            for (var lf = 0; lf < 3; lf++) {
+              var lfy = syp + (lf - 1) * 14;
+              var lamp = (3.5 + 3.0 * pulse) * Math.sin(frameCount * (0.22 + lf * 0.07) + li);
+              uaFxCtx.beginPath();
+              uaFxCtx.moveTo(sxp - 46, lfy);
+              uaFxCtx.quadraticCurveTo(sxp, lfy + lamp, sxp + 46, lfy);
+              uaFxCtx.stroke();
+            }
+            uaFxCtx.fillStyle = 'rgba(15,15,15,' + (0.28 + 0.22 * pulse).toFixed(3) + ')';
+            var lpts = [
+              [sxp - PORTAL_W * 0.36, syp - PORTAL_H * 0.36],
+              [sxp + PORTAL_W * 0.36, syp - PORTAL_H * 0.36],
+              [sxp - PORTAL_W * 0.36, syp + PORTAL_H * 0.36],
+              [sxp + PORTAL_W * 0.36, syp + PORTAL_H * 0.36]
+            ];
+            for (var lpIdx = 0; lpIdx < lpts.length; lpIdx++) {
+              uaFxCtx.fillRect(lpts[lpIdx][0] - 1.5, lpts[lpIdx][1] - 1.5, 3, 3);
+            }
+          }
+
+          if (uaBeauty > 0.24 || uaStage === 3) {
+            var sAlpha = Math.min(0.32, Math.max(0, uaBeauty - 0.20) * 0.34 + (uaStage === 3 ? 0.14 : 0));
             var strBy = fh * uaTY;
             var strBx = fw * uaTX;
             var span = Math.min(fw * 0.44, 140 + uaStage * 46);
@@ -923,34 +1116,8 @@
           }
           uaRipples = alive;
 
-          if (uaStage === 1 || uaStage === 2) {
-            var bx = fw * uaTX;
-            var by = fh * uaTY;
-            var bw = PORTAL_W;
-            var bh = PORTAL_H;
-            var x0 = bx - bw / 2;
-            var y0 = by - bh / 2;
-            var x1 = bx + bw / 2;
-            var y1 = by + bh / 2;
-            var flick = uaStage === 2 ? (0.35 + 0.55 * Math.random()) : (Math.random() < 0.35 ? 0.35 : 0.12);
-            uaFxCtx.strokeStyle = 'rgba(15,15,15,' + flick.toFixed(3) + ')';
-            uaFxCtx.lineWidth = 1;
-            if (uaStage === 1) {
-              var pts = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]];
-              uaFxCtx.fillStyle = 'rgba(15,15,15,' + flick.toFixed(3) + ')';
-              for (var p = 0; p < pts.length; p++) {
-                uaFxCtx.fillRect(pts[p][0] - 1.5, pts[p][1] - 1.5, 3, 3);
-              }
-            } else {
-              var s = 16;
-              uaFxCtx.beginPath();
-              uaFxCtx.moveTo(x0, y0 + s); uaFxCtx.lineTo(x0, y0); uaFxCtx.lineTo(x0 + s, y0);
-              uaFxCtx.moveTo(x1 - s, y0); uaFxCtx.lineTo(x1, y0); uaFxCtx.lineTo(x1, y0 + s);
-              uaFxCtx.moveTo(x0, y1 - s); uaFxCtx.lineTo(x0, y1); uaFxCtx.lineTo(x0 + s, y1);
-              uaFxCtx.moveTo(x1 - s, y1); uaFxCtx.lineTo(x1, y1); uaFxCtx.lineTo(x1, y1 - s);
-              uaFxCtx.stroke();
-            }
-          }
+          // Do not reveal moved unfound spots before the player finds them;
+          // corner anchors now live on uaFoundSpots above.
         }
         window.requestAnimationFrame(drawUA);
       }
@@ -1074,11 +1241,16 @@
         });
         var inside = Math.abs(px - rect.width * uaTX) <= Math.max(PORTAL_W * 0.65, rect.width * 0.11) && Math.abs(py - rect.height * uaTY) <= Math.max(PORTAL_H * 0.72, rect.height * 0.13);
         if (inside && uaStage < 3) {
+          uaFoundSpots.push({ seedX: uaSeedX, seedY: uaSeedY, x: uaTX, y: uaTY, stage: uaStage + 1 });
           uaStage++;
           uaHiccup = 4;
           uaOstinatoNextT = 0;
           uaRipples.push({ x: px, y: py, r: 6, speed: 3.4, a: 0.9, hit: true, tug: 0 });
           playChoirStage(uaStage);
+          addLockedTone(uaStage);
+          if (uaStage < 3) {
+            movePortalSpot();
+          }
           syncUAUI();
         } else {
           uaHiccup = 2;
@@ -1104,6 +1276,7 @@
           ensureUAAudio();
         } else if (e.key === 'Escape') {
           uaStage = 0;
+          uaFoundSpots = [];
           uaBowSpeed = 0;
           uaBeauty = 0;
           uaLagX = -1;
@@ -1111,6 +1284,7 @@
           uaOstinatoNextT = 0;
           uaOstinatoStep = 0;
           releaseChoirBed(0.2);
+          releaseLockedTones(0.2);
           uaRipples = [];
           postCelloMessage({ type: 'reset' });
           rollPortalSeed();
