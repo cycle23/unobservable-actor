@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>_</title>
+  <style>
+    [hidden] { display: none !important; }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: #fcfcfc;
+      color: #111111;
+      overflow: hidden;
+    }
+    .ua-stage {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      height: 100dvh;
+      background: #fcfcfc;
+      color: #111111;
+      overflow: hidden;
+      user-select: none;
+      -webkit-tap-highlight-color: transparent;
+      cursor: crosshair;
+    }
+    .ua-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    #ua-fx {
+      pointer-events: none;
+    }
+    .ua-portal {
+      position: absolute;
+      left: 66%;
+      top: 44%;
+      width: 136px;
+      height: 88px;
+      transform: translate(-50%, -50%);
+      border: 1px solid rgba(20, 20, 20, 0.55);
+      background: rgba(0, 0, 0, 0.015);
+      color: #111111;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      font-family: "Courier New", Consolas, monospace;
+      font-size: 13px;
+      letter-spacing: 0.32em;
+      padding: 0;
+      transition: border-color 0.2s, background 0.2s, color 0.2s, opacity 0.4s;
+    }
+    .ua-portal:hover,
+    .ua-portal:focus-visible {
+      background: #111111;
+      color: #ffffff;
+      border-color: #111111;
+      outline: none;
+    }
+    @keyframes uaBreathe {
+      0%, 100% { opacity: 0.45; }
+      50% { opacity: 0.92; }
+    }
+    .ua-portal.revealed {
+      animation: uaBreathe 2.8s ease-in-out infinite;
+    }
+    .ua-menu {
+      position: absolute;
+      inset: 0;
+      background: #ffffff;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      padding: 28px clamp(20px, 7vw, 72px);
+      gap: 6px;
+    }
+    .ua-choice {
+      display: block;
+      width: fit-content;
+      max-width: 100%;
+      font-family: "Courier New", Consolas, monospace;
+      font-size: clamp(3.1rem, 11vw, 7.2rem);
+      font-weight: 700;
+      line-height: 0.98;
+      letter-spacing: -0.04em;
+      color: #0a0a0a;
+      background: transparent;
+      border: 0;
+      padding: 2px 12px 2px 4px;
+      text-align: left;
+      text-decoration: none;
+      text-transform: lowercase;
+      cursor: pointer;
+    }
+    .ua-choice:hover,
+    .ua-choice:focus-visible {
+      background: #0a0a0a;
+      color: #ffffff;
+      outline: none;
+    }
+  </style>
+</head>
+<body>
+  <main id="ua-stage" class="ua-stage">
+    <canvas id="ua-canvas" class="ua-canvas"></canvas>
+    <canvas id="ua-fx" class="ua-canvas"></canvas>
+    <button id="ua-portal" type="button" class="ua-portal" hidden aria-label="enter">enter _</button>
+    <nav id="ua-menu" class="ua-menu" hidden aria-label="sections">
+      <a class="ua-choice" href="https://words.unobservable.actor/">words</a>
+      <a class="ua-choice" href="https://cycle23.github.io/">codes</a>
+      <a class="ua-choice" href="https://cycle23.github.io/medias/">medias</a>
+    </nav>
+  </main>
+
+  <script>
+    (function () {
+      var UA_TX = 0.66;
+      var UA_TY = 0.44;
+      var uaStage = 0; // 0=blank white, 1=answered, 2=locking, 3=portal, 4=menu
+      var uaHiccup = 0;
+      var uaPtrX = -1;
+      var uaPtrY = -1;
+      var uaProx = 0;
+      var uaRipples = [];
+      var uaAudioCtx = null;
+      var uaNoiseGain = null;
+      var uaFilter = null;
+      var frameCount = 0;
+
+      var uaStageEl = document.getElementById('ua-stage');
+      var uaCanvas = document.getElementById('ua-canvas');
+      var uaCtx = uaCanvas.getContext('2d');
+      var uaFx = document.getElementById('ua-fx');
+      var uaFxCtx = uaFx.getContext('2d');
+      var uaPortal = document.getElementById('ua-portal');
+      var uaMenu = document.getElementById('ua-menu');
+
+      function ensureUAAudio() {
+        var AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        if (!uaAudioCtx) {
+          try {
+            uaAudioCtx = new AC();
+            var len = uaAudioCtx.sampleRate * 2;
+            var buf = uaAudioCtx.createBuffer(1, len, uaAudioCtx.sampleRate);
+            var data = buf.getChannelData(0);
+            for (var i = 0; i < len; i++) {
+              data[i] = Math.random() * 2 - 1;
+            }
+            var src = uaAudioCtx.createBufferSource();
+            src.buffer = buf;
+            src.loop = true;
+            uaFilter = uaAudioCtx.createBiquadFilter();
+            uaFilter.type = 'bandpass';
+            uaFilter.frequency.value = 520;
+            uaFilter.Q.value = 0.7;
+            uaNoiseGain = uaAudioCtx.createGain();
+            uaNoiseGain.gain.value = 0.0;
+            src.connect(uaFilter);
+            uaFilter.connect(uaNoiseGain);
+            uaNoiseGain.connect(uaAudioCtx.destination);
+            src.start();
+          } catch (_) {
+            return;
+          }
+        }
+        if (uaAudioCtx.state === 'suspended') {
+          uaAudioCtx.resume().catch(function () {});
+        }
+        updateUAAudioLevel();
+      }
+
+      function updateUAAudioLevel() {
+        if (!uaAudioCtx || !uaNoiseGain || !uaFilter) return;
+        var t = uaAudioCtx.currentTime;
+        if (uaStage >= 4) {
+          uaNoiseGain.gain.setTargetAtTime(0, t, 0.05);
+          return;
+        }
+        var baseGains = [0.016, 0.024, 0.034, 0.04];
+        var baseFreqs = [520, 860, 1420, 460];
+        var baseQs = [0.7, 1.4, 2.6, 1.1];
+        var g = Math.min(0.044, (baseGains[uaStage] || 0.016) + uaProx * 0.014);
+        var f = (baseFreqs[uaStage] || 520) + uaProx * 520;
+        var q = (baseQs[uaStage] || 0.7) + uaProx * 1.4;
+        uaNoiseGain.gain.setTargetAtTime(g, t, 0.08);
+        uaFilter.frequency.setTargetAtTime(f, t, 0.08);
+        uaFilter.Q.setTargetAtTime(q, t, 0.08);
+      }
+
+      function playTick(freq, vol, dur) {
+        if (!uaAudioCtx) return;
+        var d = dur || 0.085;
+        var osc = uaAudioCtx.createOscillator();
+        var g = uaAudioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        var now = uaAudioCtx.currentTime;
+        g.gain.setValueAtTime(vol, now);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + d);
+        osc.connect(g);
+        g.connect(uaAudioCtx.destination);
+        osc.start(now);
+        osc.stop(now + d + 0.01);
+      }
+
+      function resizeUACanvas() {
+        uaCanvas.width = 240;
+        uaCanvas.height = 140;
+        var w = uaStageEl.clientWidth || window.innerWidth || 640;
+        var h = uaStageEl.clientHeight || window.innerHeight || 480;
+        var dpr = Math.min(window.devicePixelRatio || 1, 2);
+        var pw = Math.round(w * dpr);
+        var ph = Math.round(h * dpr);
+        if (uaFx.width !== pw || uaFx.height !== ph) {
+          uaFx.width = pw;
+          uaFx.height = ph;
+        }
+        uaFxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+
+      function syncUAUI() {
+        uaPortal.hidden = (uaStage !== 3);
+        uaPortal.classList.toggle('revealed', uaStage === 3);
+        uaMenu.hidden = (uaStage !== 4);
+        uaStageEl.style.cursor = (uaStage === 2 && uaProx > 0.55) ? 'pointer' : (uaStage >= 4 ? 'default' : 'crosshair');
+        updateUAAudioLevel();
+      }
+
+      function drawUA() {
+        frameCount++;
+        var w = uaCanvas.width;
+        var h = uaCanvas.height;
+        var fw = uaStageEl.clientWidth || window.innerWidth || 640;
+        var fh = uaStageEl.clientHeight || window.innerHeight || 480;
+
+        if (frameCount % 2 === 0 && uaStage < 4) {
+          var img = uaCtx.createImageData(w, h);
+          var d = img.data;
+          var baseAlpha = [15, 22, 30, 20][uaStage] + (uaHiccup > 0 ? 32 : 0);
+          var tcx = w * UA_TX;
+          var tcy = h * UA_TY;
+          var pcx = uaPtrX >= 0 ? uaPtrX * w : -999;
+          var pcy = uaPtrY >= 0 ? uaPtrY * h : -999;
+          for (var y = 0; y < h; y++) {
+            for (var x = 0; x < w; x++) {
+              var i = (y * w + x) * 4;
+              var v = 20 + ((Math.random() * 85) | 0);
+              var a = baseAlpha * Math.random();
+              if (uaPtrX >= 0) {
+                var pd = Math.hypot(x - pcx, y - pcy);
+                if (pd < 26) {
+                  a += (26 - pd) * (0.65 + uaProx * 1.6) * Math.random();
+                }
+              }
+              if (uaStage >= 1 && uaStage <= 2) {
+                var dist = Math.hypot(x - tcx, y - tcy);
+                var rad = uaStage === 2 ? 46 : 36;
+                if (dist < rad) {
+                  a += (rad - dist) * (uaStage === 2 ? 2.1 : 1.0) * Math.random();
+                }
+              }
+              d[i] = v;
+              d[i + 1] = v;
+              d[i + 2] = v;
+              d[i + 3] = a > 255 ? 255 : (a | 0);
+            }
+          }
+          uaCtx.putImageData(img, 0, 0);
+          if ((uaStage >= 2 || uaHiccup > 0) && Math.random() < (uaHiccup > 0 ? 0.85 : 0.45)) {
+            var sy = (Math.random() * h) | 0;
+            uaCtx.fillStyle = 'rgba(20,20,20,' + (uaHiccup > 0 ? 0.24 : 0.14) + ')';
+            uaCtx.fillRect(0, sy, w, 1 + (Math.random() < 0.3 ? 1 : 0));
+          }
+          if (uaHiccup > 0) uaHiccup--;
+        }
+
+        uaFxCtx.clearRect(0, 0, fw, fh);
+        if (uaStage < 4) {
+          var alive = [];
+          for (var r = 0; r < uaRipples.length; r++) {
+            var rp = uaRipples[r];
+            rp.r += rp.speed;
+            rp.a *= 0.91;
+            if (rp.a > 0.025) {
+              uaFxCtx.strokeStyle = 'rgba(18,18,18,' + (rp.a * (rp.hit ? 0.78 : 0.45)).toFixed(3) + ')';
+              uaFxCtx.lineWidth = rp.hit ? 1.5 : 1;
+              uaFxCtx.beginPath();
+              uaFxCtx.arc(rp.x, rp.y, rp.r, 0, Math.PI * 2);
+              uaFxCtx.stroke();
+              if (!rp.hit && rp.tug > 0) {
+                var tx = fw * UA_TX;
+                var ty = fh * UA_TY;
+                var ang = Math.atan2(ty - rp.y, tx - rp.x);
+                var len = Math.min(46, Math.hypot(tx - rp.x, ty - rp.y) * 0.35);
+                uaFxCtx.strokeStyle = 'rgba(25,25,25,' + (rp.a * 0.35).toFixed(3) + ')';
+                uaFxCtx.beginPath();
+                uaFxCtx.moveTo(rp.x + Math.cos(ang) * 8, rp.y + Math.sin(ang) * 8);
+                uaFxCtx.lineTo(rp.x + Math.cos(ang) * (8 + len), rp.y + Math.sin(ang) * (8 + len));
+                uaFxCtx.stroke();
+              }
+              alive.push(rp);
+            }
+          }
+          uaRipples = alive;
+
+          if (uaStage === 1 || uaStage === 2) {
+            var bx = fw * UA_TX;
+            var by = fh * UA_TY;
+            var bw = 136;
+            var bh = 88;
+            var x0 = bx - bw / 2;
+            var y0 = by - bh / 2;
+            var x1 = bx + bw / 2;
+            var y1 = by + bh / 2;
+            var flick = uaStage === 2 ? (0.35 + 0.55 * Math.random()) : (Math.random() < 0.35 ? 0.35 : 0.12);
+            uaFxCtx.strokeStyle = 'rgba(15,15,15,' + flick.toFixed(3) + ')';
+            uaFxCtx.lineWidth = 1;
+            if (uaStage === 1) {
+              var pts = [[x0, y0], [x1, y0], [x0, y1], [x1, y1]];
+              uaFxCtx.fillStyle = 'rgba(15,15,15,' + flick.toFixed(3) + ')';
+              for (var p = 0; p < pts.length; p++) {
+                uaFxCtx.fillRect(pts[p][0] - 1.5, pts[p][1] - 1.5, 3, 3);
+              }
+            } else {
+              var s = 16;
+              uaFxCtx.beginPath();
+              uaFxCtx.moveTo(x0, y0 + s); uaFxCtx.lineTo(x0, y0); uaFxCtx.lineTo(x0 + s, y0);
+              uaFxCtx.moveTo(x1 - s, y0); uaFxCtx.lineTo(x1, y0); uaFxCtx.lineTo(x1, y0 + s);
+              uaFxCtx.moveTo(x0, y1 - s); uaFxCtx.lineTo(x0, y1); uaFxCtx.lineTo(x0 + s, y1);
+              uaFxCtx.moveTo(x1 - s, y1); uaFxCtx.lineTo(x1, y1); uaFxCtx.lineTo(x1, y1 - s);
+              uaFxCtx.stroke();
+            }
+          }
+        }
+        window.requestAnimationFrame(drawUA);
+      }
+
+      uaStageEl.addEventListener('pointermove', function (e) {
+        if (uaStage >= 4) return;
+        var rect = uaStageEl.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        uaPtrX = (e.clientX - rect.left) / rect.width;
+        uaPtrY = (e.clientY - rect.top) / rect.height;
+        var dist = Math.hypot((uaPtrX - UA_TX) / 0.35, (uaPtrY - UA_TY) / 0.42);
+        uaProx = Math.max(0, Math.min(1, 1 - dist));
+        if (uaStage === 2) {
+          uaStageEl.style.cursor = uaProx > 0.55 ? 'pointer' : 'crosshair';
+        }
+        updateUAAudioLevel();
+      });
+
+      uaStageEl.addEventListener('pointerleave', function () {
+        uaPtrX = -1;
+        uaPtrY = -1;
+        uaProx = 0;
+        updateUAAudioLevel();
+      });
+
+      uaStageEl.addEventListener('pointerdown', function () {
+        if (uaStage < 4) ensureUAAudio();
+      });
+
+      uaStageEl.addEventListener('click', function (e) {
+        if (uaStage >= 4) return;
+        ensureUAAudio();
+        var rect = uaStageEl.getBoundingClientRect();
+        var px = e.clientX - rect.left;
+        var py = e.clientY - rect.top;
+        var rx = px / rect.width;
+        var ry = py / rect.height;
+        if (e.target === uaPortal || uaPortal.contains(e.target)) {
+          if (uaStage === 3) {
+            uaStage = 4;
+            playTick(140, 0.04, 0.06);
+            syncUAUI();
+          }
+          return;
+        }
+        var inside = Math.abs(rx - UA_TX) <= 0.14 && Math.abs(ry - UA_TY) <= 0.18;
+        if (inside && uaStage < 3) {
+          uaStage++;
+          uaHiccup = 4;
+          uaRipples.push({ x: px, y: py, r: 6, speed: 3.4, a: 0.9, hit: true, tug: 0 });
+          playTick(240 + uaStage * 210, 0.045, 0.11);
+          syncUAUI();
+        } else {
+          uaHiccup = 2;
+          uaRipples.push({ x: px, y: py, r: 5, speed: 2.6, a: 0.65, hit: false, tug: 1 });
+          playTick(108, 0.028, 0.07);
+        }
+      });
+
+      document.addEventListener('keydown', function (e) {
+        if (uaStage < 4) {
+          ensureUAAudio();
+        } else if (e.key === 'Escape') {
+          uaStage = 0;
+          uaRipples = [];
+          syncUAUI();
+        }
+      });
+
+      window.addEventListener('resize', resizeUACanvas);
+      resizeUACanvas();
+      syncUAUI();
+      ensureUAAudio();
+      drawUA();
+    })();
+  </script>
+</body>
+</html>
