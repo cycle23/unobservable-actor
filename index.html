@@ -182,11 +182,14 @@
       var uaAudioCtx = null;
       var uaMasterGain = null;
       var uaMuted = false;
+      var uaNoiseSrc = null;
+      var uaDummyGain = null;
       var uaNoiseGain = null;
       var uaFilter = null;
       var uaCelloInitStarted = false;
       var uaCelloWorklet = null;
       var uaCelloFallback = null;
+      var uaCelloScriptNode = null;
       var uaCelloGain = null;
       var uaCelloInput = null;
       var frameCount = 0;
@@ -251,14 +254,19 @@
         if (!window.UACelloSynth || typeof ctx.createScriptProcessor !== 'function') return;
         try {
           var synth = new window.UACelloSynth(ctx.sampleRate);
-          var sp = ctx.createScriptProcessor(512, 0, 1);
+          var sp = ctx.createScriptProcessor(512, 1, 1);
           sp.onaudioprocess = function (ev) {
             var ch = ev.outputBuffer.getChannelData(0);
             for (var i = 0; i < ch.length; i++) {
               ch[i] = synth.renderSample();
             }
           };
+          uaDummyGain = ctx.createGain();
+          uaDummyGain.gain.value = 0.0;
+          if (uaNoiseSrc) uaNoiseSrc.connect(uaDummyGain);
+          uaDummyGain.connect(sp);
           sp.connect(destNode);
+          uaCelloScriptNode = sp;
           uaCelloFallback = synth;
           uaCelloFallback._node = sp;
         } catch (_) {}
@@ -292,13 +300,13 @@
           eqSilk.Q.value = 0.65;
 
           uaCelloGain = ctx.createGain();
-          uaCelloGain.gain.value = 0.55;
+          uaCelloGain.gain.value = 3.0;
 
           var limiter = ctx.createDynamicsCompressor();
-          limiter.threshold.value = -8;
-          limiter.knee.value = 12;
-          limiter.ratio.value = 4;
-          limiter.attack.value = 0.004;
+          limiter.threshold.value = -6;
+          limiter.knee.value = 10;
+          limiter.ratio.value = 6;
+          limiter.attack.value = 0.003;
           limiter.release.value = 0.12;
 
           uaCelloInput = eqA0;
@@ -356,6 +364,7 @@
             src.connect(uaFilter);
             uaFilter.connect(uaNoiseGain);
             uaNoiseGain.connect(uaMasterGain);
+            uaNoiseSrc = src;
             src.start();
             initCelloGraph(uaAudioCtx);
           } catch (_) {
@@ -411,11 +420,11 @@
           uaNoiseGain.gain.setTargetAtTime(0, t, 0.05);
           return;
         }
-        var baseGains = [0.009, 0.013, 0.018, 0.020];
+        var baseGains = [0.014, 0.020, 0.026, 0.030];
         var baseFreqs = [520, 860, 1420, 460];
         var baseQs = [0.7, 1.4, 2.6, 1.1];
         var duck = 1.0 - Math.min(0.65, uaBowSpeed * 2.8);
-        var g = Math.min(0.024, ((baseGains[uaStage] || 0.009) + uaProx * 0.007) * duck);
+        var g = Math.min(0.034, ((baseGains[uaStage] || 0.014) + uaProx * 0.008) * duck);
         var f = (baseFreqs[uaStage] || 520) + uaProx * 520;
         var q = (baseQs[uaStage] || 0.7) + uaProx * 1.4;
         uaNoiseGain.gain.setTargetAtTime(g, t, 0.08);
@@ -633,7 +642,9 @@
         if (uaStage === 2) {
           uaStageEl.style.cursor = uaProx > 0.55 ? 'pointer' : 'crosshair';
         }
-        ensureUAAudio();
+        if (uaAudioCtx && uaAudioCtx.state === 'suspended') {
+          ensureUAAudio();
+        }
         updateUAAudioLevel();
       });
 
@@ -651,6 +662,10 @@
       uaStageEl.addEventListener('pointerdown', function () {
         if (uaStage < 4) ensureUAAudio();
       });
+
+      uaStageEl.addEventListener('touchstart', function () {
+        if (uaStage < 4) ensureUAAudio();
+      }, { passive: true });
 
       uaStageEl.addEventListener('click', function (e) {
         if (uaStage >= 4) return;
@@ -695,7 +710,7 @@
               postCelloMessage({ type: 'pluck', stringIdx: 2, vel: 0.28 + 0.32 * uaBeauty, midi: 50, detuneCents: pDet });
             }
           } else {
-            playTick(96, 0.010, 0.045);
+            playTick(96, 0.016, 0.045);
           }
         }
       });
@@ -728,7 +743,6 @@
       rollPortalSeed();
       resizeUACanvas();
       syncUAUI();
-      ensureUAAudio();
       drawUA();
     })();
   </script>
