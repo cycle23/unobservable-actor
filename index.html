@@ -123,8 +123,13 @@
 
   <script>
     (function () {
-      var UA_TX = 0.66;
-      var UA_TY = 0.44;
+      var PORTAL_W = 136;
+      var PORTAL_H = 88;
+      var EDGE_PAD = 24;
+      var uaSeedX = 0.5;
+      var uaSeedY = 0.5;
+      var uaTX = 0.66;
+      var uaTY = 0.44;
       var uaStage = 0; // 0=blank white, 1=answered, 2=locking, 3=portal, 4=menu
       var uaHiccup = 0;
       var uaPtrX = -1;
@@ -143,6 +148,34 @@
       var uaFxCtx = uaFx.getContext('2d');
       var uaPortal = document.getElementById('ua-portal');
       var uaMenu = document.getElementById('ua-menu');
+
+      function randUnit() {
+        if (window.crypto && window.crypto.getRandomValues) {
+          var arr = new Uint32Array(1);
+          window.crypto.getRandomValues(arr);
+          return arr[0] / 4294967296;
+        }
+        return Math.random();
+      }
+
+      function rollPortalSeed() {
+        uaSeedX = randUnit();
+        uaSeedY = randUnit();
+        updatePortalPosition();
+      }
+
+      function updatePortalPosition() {
+        var fw = uaStageEl.clientWidth || window.innerWidth || 640;
+        var fh = uaStageEl.clientHeight || window.innerHeight || 520;
+        var minX = Math.min(0.45, Math.max(0.14, (PORTAL_W * 0.5 + EDGE_PAD) / Math.max(200, fw)));
+        var maxX = 1 - minX;
+        var minY = Math.min(0.45, Math.max(0.16, (PORTAL_H * 0.5 + EDGE_PAD) / Math.max(200, fh)));
+        var maxY = 1 - minY;
+        uaTX = minX + uaSeedX * (maxX - minX);
+        uaTY = minY + uaSeedY * (maxY - minY);
+        uaPortal.style.left = (uaTX * 100).toFixed(3) + '%';
+        uaPortal.style.top = (uaTY * 100).toFixed(3) + '%';
+      }
 
       function ensureUAAudio() {
         var AC = window.AudioContext || window.webkitAudioContext;
@@ -226,6 +259,7 @@
           uaFx.height = ph;
         }
         uaFxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        updatePortalPosition();
       }
 
       function syncUAUI() {
@@ -247,8 +281,8 @@
           var img = uaCtx.createImageData(w, h);
           var d = img.data;
           var baseAlpha = [15, 22, 30, 20][uaStage] + (uaHiccup > 0 ? 32 : 0);
-          var tcx = w * UA_TX;
-          var tcy = h * UA_TY;
+          var tcx = w * uaTX;
+          var tcy = h * uaTY;
           var pcx = uaPtrX >= 0 ? uaPtrX * w : -999;
           var pcy = uaPtrY >= 0 ? uaPtrY * h : -999;
           for (var y = 0; y < h; y++) {
@@ -298,8 +332,8 @@
               uaFxCtx.arc(rp.x, rp.y, rp.r, 0, Math.PI * 2);
               uaFxCtx.stroke();
               if (!rp.hit && rp.tug > 0) {
-                var tx = fw * UA_TX;
-                var ty = fh * UA_TY;
+                var tx = fw * uaTX;
+                var ty = fh * uaTY;
                 var ang = Math.atan2(ty - rp.y, tx - rp.x);
                 var len = Math.min(46, Math.hypot(tx - rp.x, ty - rp.y) * 0.35);
                 uaFxCtx.strokeStyle = 'rgba(25,25,25,' + (rp.a * 0.35).toFixed(3) + ')';
@@ -314,10 +348,10 @@
           uaRipples = alive;
 
           if (uaStage === 1 || uaStage === 2) {
-            var bx = fw * UA_TX;
-            var by = fh * UA_TY;
-            var bw = 136;
-            var bh = 88;
+            var bx = fw * uaTX;
+            var by = fh * uaTY;
+            var bw = PORTAL_W;
+            var bh = PORTAL_H;
             var x0 = bx - bw / 2;
             var y0 = by - bh / 2;
             var x1 = bx + bw / 2;
@@ -351,7 +385,7 @@
         if (!rect.width || !rect.height) return;
         uaPtrX = (e.clientX - rect.left) / rect.width;
         uaPtrY = (e.clientY - rect.top) / rect.height;
-        var dist = Math.hypot((uaPtrX - UA_TX) / 0.35, (uaPtrY - UA_TY) / 0.42);
+        var dist = Math.hypot((uaPtrX - uaTX) / 0.35, (uaPtrY - uaTY) / 0.42);
         uaProx = Math.max(0, Math.min(1, 1 - dist));
         if (uaStage === 2) {
           uaStageEl.style.cursor = uaProx > 0.55 ? 'pointer' : 'crosshair';
@@ -386,7 +420,7 @@
           }
           return;
         }
-        var inside = Math.abs(rx - UA_TX) <= 0.14 && Math.abs(ry - UA_TY) <= 0.18;
+        var inside = Math.abs(px - rect.width * uaTX) <= Math.max(PORTAL_W * 0.65, rect.width * 0.11) && Math.abs(py - rect.height * uaTY) <= Math.max(PORTAL_H * 0.72, rect.height * 0.13);
         if (inside && uaStage < 3) {
           uaStage++;
           uaHiccup = 4;
@@ -406,11 +440,13 @@
         } else if (e.key === 'Escape') {
           uaStage = 0;
           uaRipples = [];
+          rollPortalSeed();
           syncUAUI();
         }
       });
 
       window.addEventListener('resize', resizeUACanvas);
+      rollPortalSeed();
       resizeUACanvas();
       syncUAUI();
       ensureUAAudio();
