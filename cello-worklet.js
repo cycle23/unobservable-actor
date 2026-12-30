@@ -53,7 +53,7 @@
 
   var TWO_PI = Math.PI * 2;
   var OPEN_MIDI = [36, 43, 50, 57]; // Cello IV..I: C2, G2, D3, A3
-  var SCALE_OFFSETS = [0, 2, 4, 7]; // Open, M2, M3, P5 (C-major / Lydian color)
+  var SCALE_OFFSETS = [0, 2, 3, 5]; // Warm baritone register (keeps pitches inside C2-D4)
 
   function midiToHz(midi) {
     return 440.0 * Math.pow(2.0, (midi - 69.0) / 12.0);
@@ -279,17 +279,19 @@
     this.smoothBowVel = 0.0;
     this.targetBowForce = 0.0;
     this.smoothBowForce = 0.0;
-    this.targetBeta = clamp(beta || 0.18, 0.12, 0.26);
+    this.targetBeta = clamp(beta || 0.22, 0.14, 0.28);
     this.smoothBeta = this.targetBeta;
+    var omegaPluckOut = TWO_PI * 1400.0 / this.sampleRate;
+    this.outLpCoeff = clamp(omegaPluckOut / (omegaPluckOut + 1.0), 0.05, 0.95);
     this.dcCoeff = Math.exp(-TWO_PI * 16.0 / this.sampleRate);
     this.samplesSinceOn = 0;
     this.updatePitchAndFilters();
 
-    var b = clamp(beta || 0.18, 0.12, 0.26);
+    var b = clamp(beta || 0.22, 0.14, 0.28);
     var sz = this.bufLen;
     var nB = Math.max(4, Math.min(sz - 4, Math.round(this.dB)));
     var nN = Math.max(4, Math.min(sz - 4, Math.round(this.dN)));
-    var amp = clamp(velocity || 0.5, 0.1, 1.0) * 0.42 * (0.85 + 0.3 * (0.18 / b));
+    var amp = clamp(velocity || 0.5, 0.1, 1.0) * 0.38 * (0.85 + 0.25 * (0.20 / b));
 
     var widthB = Math.max(3, Math.min(nB, Math.floor(nB * 0.90)));
     var widthN = Math.max(3, Math.min(nN, Math.floor(nN * 0.65)));
@@ -496,10 +498,10 @@
     this.targetBowSpeed = 0.0;
     this.smoothBowSpeed = 0.0;
     this.bowDir = 1.0;
-    this.targetPtrX = 0.5;
-    this.smoothPtrX = 0.5;
-    this.targetPtrY = 0.5;
-    this.smoothPtrY = 0.5;
+    this.targetRelX = 0.0;
+    this.smoothRelX = 0.0;
+    this.targetRelY = 0.0;
+    this.smoothRelY = 0.0;
     this.stage = 0;
     this.ctrlCounter = 0;
 
@@ -520,35 +522,39 @@
     this.targetBowSpeed = 0.0;
     this.smoothBowSpeed = 0.0;
     this.bowDir = 1.0;
+    this.targetRelX = 0.0;
+    this.smoothRelX = 0.0;
+    this.targetRelY = 0.0;
+    this.smoothRelY = 0.0;
     this.stage = 0;
   };
 
   CelloSynth.prototype.setControl = function (msg) {
     if (typeof msg.active === 'boolean') this.active = msg.active;
     if (typeof msg.beauty === 'number') this.targetBeauty = clamp(msg.beauty, 0.0, 1.0);
-    if (typeof msg.bowSpeed === 'number') this.targetBowSpeed = clamp(msg.bowSpeed, 0.0, 0.52);
+    if (typeof msg.bowSpeed === 'number') this.targetBowSpeed = clamp(msg.bowSpeed, 0.0, 0.24);
     if (typeof msg.bowDir === 'number') this.bowDir = msg.bowDir >= 0 ? 1.0 : -1.0;
-    if (typeof msg.ptrX === 'number') this.targetPtrX = clamp(msg.ptrX, 0.0, 1.0);
-    if (typeof msg.ptrY === 'number') this.targetPtrY = clamp(msg.ptrY, 0.0, 1.0);
+    if (typeof msg.relX === 'number') this.targetRelX = clamp(msg.relX, -1.0, 1.0);
+    if (typeof msg.relY === 'number') this.targetRelY = clamp(msg.relY, -1.0, 1.0);
     if (typeof msg.stage === 'number') this.stage = msg.stage;
   };
 
   CelloSynth.prototype.pluck = function (stringIdx, vel, midi, detuneCents) {
     var idx = clamp(Math.floor(stringIdx || 0), 0, 3);
     var m = (typeof midi === 'number' && midi > 0) ? midi : OPEN_MIDI[idx];
-    this.strings[idx].injectPluck(vel || 0.6, 0.18, m, detuneCents || 0);
+    this.strings[idx].injectPluck(vel || 0.55, 0.22, m, detuneCents || 0);
   };
 
   CelloSynth.prototype.triggerStageHit = function (stage) {
     if (stage === 1) {
-      this.strings[1].injectPluck(0.65, 0.17, 43, 0); // G2 open
+      this.strings[1].injectPluck(0.68, 0.22, 43, 0); // G2 open
     } else if (stage === 2) {
-      this.strings[2].injectPluck(0.72, 0.17, 50, 0); // D3 open
-      this.strings[1].injectPluck(0.42, 0.19, 43, 0);
+      this.strings[2].injectPluck(0.74, 0.22, 50, 0); // D3 open
+      this.strings[1].injectPluck(0.40, 0.22, 43, 0); // G2 open
     } else {
-      this.strings[3].injectPluck(0.80, 0.16, 57, 0); // A3 open
-      this.strings[2].injectPluck(0.58, 0.18, 50, 0);
-      this.strings[1].injectPluck(0.45, 0.20, 43, 0);
+      this.strings[1].injectPluck(0.48, 0.22, 43, 0); // G2 open
+      this.strings[2].injectPluck(0.64, 0.22, 50, 0); // D3 open
+      this.strings[3].injectPluck(0.72, 0.22, 57, 0); // A3 open
     }
   };
 
@@ -557,50 +563,68 @@
     var invB = 1.0 - b;
     var invB2 = invB * invB;
 
-    // Proximity beauty curve:
-    //   b = 0 -> sul ponticello scrape, gritty rosin, wide dry noise, detuned, no vibrato, bright/harsh LPF
-    //   b = 1 -> warm cantabile sweet spot, clean Helmholtz lock, silky rosin, pure pitch, 5.15 Hz vibrato, lush wood LPF
-    var beta = 0.048 + 0.092 * b; // 0.048 icy sul ponticello -> 0.140 warm cantabile
-    var forceMult = 3.60 - 0.45 * b;
-    var rosinDepth = 0.24 * invB2 + CELLO_PHYS.rosinModDepth;
-    var airGain = 0.65 * invB2 + CELLO_PHYS.airNoiseGain;
-    var vibDepth = b > 0.35 ? (b - 0.35) / 0.65 : 0.0;
-    var outLpHz = 1850.0 + 7800.0 * invB2; // 9650 Hz harsh scrape -> 1850 Hz velvety wood
-    var hpHz = 16.0 + 420.0 * invB2; // thin reedy bridge scrape far -> deep 16 Hz body near
-    var bowForce = 0.30 + 0.32 * Math.min(1.0, this.smoothBowSpeed * 2.5) + 0.08 * b;
+    // 2D Target-Relative Tuning Compass centered on (relX=0, relY=0):
+    //   Vertical (relY): sharp above target, flat below target, dead in tune on D3 (146.83 Hz) at relY=0
+    //   Horizontal (relX): right = tense sul ponticello edge, left = airy flautando breath
+    //   Radial (invB): far-away fast bowing adds grit/roughness; near goal stays effortlessly clean
+    var pitchPull = clamp(-this.smoothRelY * 2.2, -1.0, 1.0);
+    var detuneCents = pitchPull * (78.0 * invB + 14.0 * Math.abs(this.smoothRelY));
+    var rightAmt = clamp(this.smoothRelX * 2.2, 0.0, 1.0);
+    var leftAmt = clamp(-this.smoothRelX * 2.2, 0.0, 1.0);
 
-    // Primary string mapped top -> bottom: A3 (3) .. C2 (0)
-    var primary = clamp(Math.floor((1.0 - this.smoothPtrY) * 4.0), 0, 3);
-    var harmonyIdx = clamp(Math.floor(this.smoothPtrX * SCALE_OFFSETS.length), 0, SCALE_OFFSETS.length - 1);
-    var bloom = b > 0.50 ? (b - 0.50) / 0.50 : 0.0;
-    var adj = primary < 3 ? primary + 1 : primary - 1;
+    var beta = clamp(0.145 - 0.072 * rightAmt * invB + 0.045 * leftAmt * invB, 0.068, 0.195);
+    var outLpHz = clamp(1320.0 + 1150.0 * rightAmt * invB - 540.0 * leftAmt * invB, 720.0, 2600.0);
+    var airGain = 0.0020 + (0.08 + 0.24 * leftAmt) * invB2;
+
+    var cleanCap = 0.18 + 0.06 * invB;
+    var speedRatio = clamp(this.smoothBowSpeed / 0.22, 0.0, 1.0);
+    var farOver = invB2 * speedRatio;
+
+    var rosinDepth = 0.009 + (0.14 + 0.16 * rightAmt + 0.18 * farOver) * invB2;
+    var forceMult = 2.65 + (0.55 * rightAmt + 0.65 * farOver) * invB2;
+    var hpHz = 16.0 + (75.0 + 55.0 * rightAmt) * invB2;
+    var vibDepth = b > 0.35 ? (b - 0.35) / 0.65 : 0.0;
+    var bowForce = 0.26 + 0.24 * speedRatio + 0.07 * b;
+
     var activeNow = this.active && this.smoothBowSpeed > 0.012;
-    var mainVel = this.bowDir * this.smoothBowSpeed;
+    var effBowVel = this.bowDir * Math.min(this.smoothBowSpeed, cleanCap);
+    var fifthBloom = b > 0.45 ? (b - 0.45) / 0.55 : 0.0;
+    var highBloom = (b > 0.78 && this.stage >= 2) ? (b - 0.78) / 0.22 : 0.0;
 
     for (var s = 0; s < 4; s++) {
-      // Near the goal, resolve smoothly to pure open strings; elsewhere choose consonant intervals
-      var offset = b > 0.80 ? 0 : SCALE_OFFSETS[harmonyIdx];
-      var midi = OPEN_MIDI[s] + offset;
-      var detuneCents = invB2 * (Math.sin(this.smoothPtrX * 19.3 + s * 2.1) * 52.0);
       var sActive = false;
       var sVel = 0.0;
-      if (activeNow) {
-        if (s === primary) {
-          sActive = true;
-          sVel = mainVel;
-        } else if (bloom > 0.0 && s === adj) {
-          // Gentle open-fifth bloom as you approach the hidden target
-          sActive = true;
-          sVel = mainVel * (0.42 * bloom);
-        }
+      var sMidi = OPEN_MIDI[s];
+      var sDetune = 0.0;
+
+      if (s === 2) {
+        // Primary target voice: warm D3 (146.83 Hz), detuned by vertical offset
+        sActive = activeNow;
+        sVel = effBowVel;
+        sMidi = 50;
+        sDetune = detuneCents;
+      } else if (s === 1) {
+        // Sympathetic pure G2 reference fifth blooming when near
+        sActive = activeNow && fifthBloom > 0.0;
+        sVel = effBowVel * (0.36 * fifthBloom);
+        sMidi = 43;
+        sDetune = 0.0;
+      } else if (s === 3) {
+        // Gentle A3 harmonic whisper right on the goal in late stages
+        sActive = activeNow && highBloom > 0.0;
+        sVel = effBowVel * (0.20 * highBloom);
+        sMidi = 57;
+        sDetune = 0.0;
       }
+
+      if (this.strings[s].isPizz && !sActive) continue;
       this.strings[s].setBowState(
         sActive,
         sVel,
         bowForce,
         beta,
-        midi,
-        detuneCents,
+        sMidi,
+        sDetune,
         vibDepth,
         rosinDepth,
         airGain,
@@ -616,32 +640,33 @@
     var targetSpd = this.active ? this.targetBowSpeed : 0.0;
     var spdCoeff = targetSpd > this.smoothBowSpeed ? this.atkBowCoeff : this.relBowCoeff;
     this.smoothBowSpeed += spdCoeff * (targetSpd - this.smoothBowSpeed);
-    this.smoothPtrX += 0.002 * (this.targetPtrX - this.smoothPtrX);
-    this.smoothPtrY += 0.002 * (this.targetPtrY - this.smoothPtrY);
+    this.smoothRelX += 0.0025 * (this.targetRelX - this.smoothRelX);
+    this.smoothRelY += 0.0025 * (this.targetRelY - this.smoothRelY);
 
     if ((this.ctrlCounter++ & 63) === 0) {
       this.updateStringsFromGesture();
     }
 
-    // Unidirectional (loop-free) sympathetic bridge coupling:
-    // only actively bowed strings feed unbowed siblings (cannot howl).
     var drivenSum = 0.0;
     for (var d = 0; d < 4; d++) {
       if (this.strings[d].bowActive) {
         drivenSum += this.lastOut[d];
       }
     }
-    var sum = 0.0;
+    var bowSum = 0.0;
+    var pizzSum = 0.0;
     for (var s = 0; s < 4; s++) {
       var sympIn = this.strings[s].bowActive ? 0.0 : CELLO_PHYS.bodyCoupling * drivenSum;
       var y = this.strings[s].tick(sympIn);
       this.lastOut[s] = y;
-      sum += y;
+      if (this.strings[s].isPizz) pizzSum += y;
+      else bowSum += y;
     }
 
-    // Gentle perceptual swell toward the goal + safe headroom before body/hall convolution
-    var proxGain = 0.14 + 0.16 * this.smoothBeauty;
-    return fastTanh(sum * proxGain * 0.85);
+    // High-contrast proximity bloom for bowing; clean steady level for pizzicato plucks
+    var bowGain = 0.040 + 0.130 * Math.pow(this.smoothBeauty, 1.15);
+    var out = bowSum * bowGain + pizzSum * 0.17;
+    return fastTanh(out * 0.85);
   };
 
   return { CelloString: CelloString, CelloSynth: CelloSynth, OPEN_MIDI: OPEN_MIDI };
