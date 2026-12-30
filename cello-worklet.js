@@ -19,6 +19,8 @@
             this.synth.setControl(msg);
           } else if (msg.type === 'pluck') {
             this.synth.pluck(msg.stringIdx, msg.vel, msg.midi, msg.detuneCents);
+          } else if (msg.type === 'pluckCurrent') {
+            this.synth.pluckCurrent(msg.vel);
           } else if (msg.type === 'stageHit') {
             this.synth.triggerStageHit(msg.stage);
           } else if (msg.type === 'reset') {
@@ -52,8 +54,38 @@
   'use strict';
 
   var TWO_PI = Math.PI * 2;
-  var OPEN_MIDI = [36, 43, 50, 57]; // Cello IV..I: C2, G2, D3, A3
-  var SCALE_OFFSETS = [0, 2, 3, 5]; // Warm baritone register (keeps pitches inside C2-D4)
+  // 4-corner string quartet converging on a just-intonation D-major chord at the hidden spot:
+  //   0 Bottom-Left:  Contrabass (D2, 73.42 Hz)
+  //   1 Bottom-Right: Cello      (A2, 110.00 Hz, +2.0c pure fifth)
+  //   2 Top-Left:     Viola      (F#3, 185.00 Hz, -13.7c pure major third)
+  //   3 Top-Right:    Violin     (D4, 293.66 Hz)
+  var OPEN_MIDI = [38, 45, 54, 62];
+  var FAMILY_PROFILES = [
+    {
+      name: 'contrabass', midi: 38,
+      bridgeLossPole: 0.200, nutPoleOpen: 0.050, nutPoleStopped: 0.145, dispersionCoeff: -0.042,
+      t60IdleSec: 0.82, t60PizzSec: 2.30, vibRateHz: 4.40, vibMaxCents: 6.0,
+      nearLpHz: 950.0, quartetWeight: 0.95, justCents: 0.0
+    },
+    {
+      name: 'cello', midi: 45,
+      bridgeLossPole: 0.130, nutPoleOpen: 0.040, nutPoleStopped: 0.105, dispersionCoeff: -0.035,
+      t60IdleSec: 0.72, t60PizzSec: 1.95, vibRateHz: 5.15, vibMaxCents: 9.5,
+      nearLpHz: 1300.0, quartetWeight: 1.00, justCents: 2.0
+    },
+    {
+      name: 'viola', midi: 54,
+      bridgeLossPole: 0.078, nutPoleOpen: 0.032, nutPoleStopped: 0.072, dispersionCoeff: -0.030,
+      t60IdleSec: 0.60, t60PizzSec: 1.50, vibRateHz: 5.45, vibMaxCents: 10.0,
+      nearLpHz: 1650.0, quartetWeight: 0.88, justCents: -13.7
+    },
+    {
+      name: 'violin', midi: 62,
+      bridgeLossPole: 0.060, nutPoleOpen: 0.028, nutPoleStopped: 0.062, dispersionCoeff: -0.024,
+      t60IdleSec: 0.50, t60PizzSec: 1.30, vibRateHz: 5.75, vibMaxCents: 11.0,
+      nearLpHz: 1950.0, quartetWeight: 0.72, justCents: 0.0
+    }
+  ];
 
   function midiToHz(midi) {
     return 440.0 * Math.pow(2.0, (midi - 69.0) / 12.0);
@@ -90,10 +122,11 @@
     vibMaxCents: 9.5
   };
 
-  function CelloString(sampleRate, stringIdx, openMidi, seed) {
+  function CelloString(sampleRate, stringIdx, openMidi, seed, profile) {
     this.sampleRate = sampleRate || 48000;
     this.stringIdx = stringIdx || 0;
     this.openMidi = openMidi;
+    this.phys = profile || CELLO_PHYS;
     this.rngState = (seed || (10007 + stringIdx * 313)) >>> 0;
 
     var maxBuf = Math.ceil(this.sampleRate / 20.0) + 32;
@@ -103,7 +136,7 @@
 
     var omegaHair = TWO_PI * CELLO_PHYS.bowHairLpHz / this.sampleRate;
     this.hairLpCoeff = clamp(omegaHair / (omegaHair + 1.0), 0.05, 0.95);
-    var omegaOut = TWO_PI * CELLO_PHYS.outLpHz / this.sampleRate;
+    var omegaOut = TWO_PI * (this.phys.nearLpHz || CELLO_PHYS.outLpHz) / this.sampleRate;
     this.outLpCoeff = clamp(omegaOut / (omegaOut + 1.0), 0.05, 0.95);
     var wAirLp = TWO_PI * 5200.0 / this.sampleRate;
     this.airLpCoeff = clamp(wAirLp / (wAirLp + 1.0), 0.05, 0.95);
@@ -111,7 +144,8 @@
     this.airHpCoeff = clamp(wAirHp / (wAirHp + 1.0), 0.02, 0.90);
     this.dcCoeff = Math.exp(-TWO_PI * 16.0 / this.sampleRate);
 
-    this.vibRateHz = 5.15 + this.stringIdx * 0.08 + 0.07 * this.nextRand();
+    this.vibRateHz = (this.phys.vibRateHz || 5.15) + 0.07 * this.nextRand();
+    this.vibMaxCents = this.phys.vibMaxCents || CELLO_PHYS.vibMaxCents;
     this.vibPhase = (this.nextRand() * 0.5 + 0.5) * TWO_PI;
 
     this.reset();
@@ -220,20 +254,21 @@
     var freq = midiToHz(effMidi);
     this.currentFreqHz = freq;
 
+    var ph = this.phys;
     if (this.isPizz) {
       this.aLoss = 0.140;
-      this.gDc = clamp(Math.pow(10.0, -3.0 / (CELLO_PHYS.t60PizzSec * Math.max(25.0, freq))), 0.880, 0.9955);
+      this.gDc = clamp(Math.pow(10.0, -3.0 / (ph.t60PizzSec * Math.max(25.0, freq))), 0.880, 0.9955);
     } else if (!this.bowActive) {
-      this.aLoss = CELLO_PHYS.bridgeLossPole * 1.35;
-      this.gDc = clamp(Math.pow(10.0, -3.0 / (CELLO_PHYS.t60IdleSec * Math.max(25.0, freq))), 0.880, 0.9955);
+      this.aLoss = ph.bridgeLossPole * 1.35;
+      this.gDc = clamp(Math.pow(10.0, -3.0 / (ph.t60IdleSec * Math.max(25.0, freq))), 0.880, 0.9955);
     } else {
-      this.aLoss = CELLO_PHYS.bridgeLossPole;
+      this.aLoss = ph.bridgeLossPole;
       this.gDc = CELLO_PHYS.gDcHeld;
     }
-    this.aNut = this.isOpenString ? CELLO_PHYS.nutPoleOpen : CELLO_PHYS.nutPoleStopped;
+    this.aNut = this.isOpenString ? ph.nutPoleOpen : ph.nutPoleStopped;
 
     var totalPeriod = this.sampleRate / Math.max(25.0, freq);
-    var tauLoop = this.computeLoopPhaseDelay(freq, this.aLoss, this.aNut, CELLO_PHYS.dispersionCoeff);
+    var tauLoop = this.computeLoopPhaseDelay(freq, this.aLoss, this.aNut, ph.dispersionCoeff);
     var dEff = Math.max(4.5, totalPeriod - tauLoop);
     var beta = clamp(this.smoothBeta, 0.04, 0.24);
     var dB = Math.max(2.0, dEff * beta);
@@ -373,7 +408,7 @@
     this.vibPhase += TWO_PI * (this.vibRateHz * (1.0 + 0.04 * this.vibDriftState)) / this.sampleRate;
     if (this.vibPhase >= TWO_PI) this.vibPhase -= TWO_PI;
     this.activeVibCents = this.smoothVibDepth > 1e-4
-      ? Math.sin(this.vibPhase) * CELLO_PHYS.vibMaxCents * this.smoothVibDepth
+      ? Math.sin(this.vibPhase) * this.vibMaxCents * this.smoothVibDepth
       : 0.0;
 
     // Control-rate filter/delay update every 16 samples (~3 kHz)
@@ -442,7 +477,7 @@
     // Bridge reflection: -H_loss * H_disp (+ strictly unidirectional sympathetic feed)
     var bridgeLossIn = vB_toBridge + sympatheticIn;
     this.bridgeLpState = this.gDc * (1.0 - this.aLoss) * bridgeLossIn + this.aLoss * this.bridgeLpState;
-    var cDisp = CELLO_PHYS.dispersionCoeff;
+    var cDisp = this.phys.dispersionCoeff;
     var dispOut = cDisp * this.bridgeLpState + this.dispX1 - cDisp * this.dispY1;
     this.dispX1 = this.bridgeLpState;
     this.dispY1 = dispOut;
@@ -489,15 +524,19 @@
     this.sampleRate = sampleRate || 48000;
     this.strings = [];
     for (var i = 0; i < 4; i++) {
-      this.strings.push(new CelloString(this.sampleRate, i, OPEN_MIDI[i], 10101 + i * 97));
+      this.strings.push(new CelloString(this.sampleRate, i, FAMILY_PROFILES[i].midi, 10101 + i * 97, FAMILY_PROFILES[i]));
     }
     this.lastOut = [0, 0, 0, 0];
     this.active = true;
-    this.targetBeauty = 0.25;
-    this.smoothBeauty = 0.25;
+    this.targetBeauty = 0.0;
+    this.smoothBeauty = 0.0;
     this.targetBowSpeed = 0.0;
     this.smoothBowSpeed = 0.0;
     this.bowDir = 1.0;
+    this.targetPtrX = 0.5;
+    this.smoothPtrX = 0.5;
+    this.targetPtrY = 0.5;
+    this.smoothPtrY = 0.5;
     this.targetRelX = 0.0;
     this.smoothRelX = 0.0;
     this.targetRelY = 0.0;
@@ -517,11 +556,15 @@
       this.lastOut[i] = 0;
     }
     this.active = true;
-    this.targetBeauty = 0.25;
-    this.smoothBeauty = 0.25;
+    this.targetBeauty = 0.0;
+    this.smoothBeauty = 0.0;
     this.targetBowSpeed = 0.0;
     this.smoothBowSpeed = 0.0;
     this.bowDir = 1.0;
+    this.targetPtrX = 0.5;
+    this.smoothPtrX = 0.5;
+    this.targetPtrY = 0.5;
+    this.smoothPtrY = 0.5;
     this.targetRelX = 0.0;
     this.smoothRelX = 0.0;
     this.targetRelY = 0.0;
@@ -534,6 +577,8 @@
     if (typeof msg.beauty === 'number') this.targetBeauty = clamp(msg.beauty, 0.0, 1.0);
     if (typeof msg.bowSpeed === 'number') this.targetBowSpeed = clamp(msg.bowSpeed, 0.0, 0.24);
     if (typeof msg.bowDir === 'number') this.bowDir = msg.bowDir >= 0 ? 1.0 : -1.0;
+    if (typeof msg.ptrX === 'number') this.targetPtrX = clamp(msg.ptrX, 0.0, 1.0);
+    if (typeof msg.ptrY === 'number') this.targetPtrY = clamp(msg.ptrY, 0.0, 1.0);
     if (typeof msg.relX === 'number') this.targetRelX = clamp(msg.relX, -1.0, 1.0);
     if (typeof msg.relY === 'number') this.targetRelY = clamp(msg.relY, -1.0, 1.0);
     if (typeof msg.stage === 'number') this.stage = msg.stage;
@@ -541,20 +586,41 @@
 
   CelloSynth.prototype.pluck = function (stringIdx, vel, midi, detuneCents) {
     var idx = clamp(Math.floor(stringIdx || 0), 0, 3);
-    var m = (typeof midi === 'number' && midi > 0) ? midi : OPEN_MIDI[idx];
+    var m = (typeof midi === 'number' && midi > 0) ? midi : FAMILY_PROFILES[idx].midi;
     this.strings[idx].injectPluck(vel || 0.55, 0.22, m, detuneCents || 0);
+  };
+
+  CelloSynth.prototype.pluckCurrent = function (vel) {
+    var px = this.targetPtrX;
+    var py = this.targetPtrY;
+    var ry = this.targetRelY;
+    var b = this.targetBeauty;
+    var invB = 1.0 - b;
+    var rawW = [(1.0 - px) * py, px * py, (1.0 - px) * (1.0 - py), px * (1.0 - py)];
+    var bestIdx = 0;
+    for (var i = 1; i < 4; i++) {
+      if (rawW[i] > rawW[bestIdx]) bestIdx = i;
+    }
+    var pitchPull = clamp(-ry * 2.2, -1.0, 1.0);
+    var conv = Math.pow(b, 1.05);
+    var prof = FAMILY_PROFILES[bestIdx];
+    var detuneCents = pitchPull * (74.0 * invB + 14.0 * Math.abs(ry)) + prof.justCents * conv;
+    this.strings[bestIdx].injectPluck(vel || 0.58, 0.22, prof.midi, detuneCents);
   };
 
   CelloSynth.prototype.triggerStageHit = function (stage) {
     if (stage === 1) {
-      this.strings[1].injectPluck(0.68, 0.22, 43, 0); // G2 open
+      this.strings[0].injectPluck(0.58, 0.22, 38, 0.0);    // Contrabass D2
+      this.strings[1].injectPluck(0.68, 0.22, 45, 2.0);    // Cello A2
     } else if (stage === 2) {
-      this.strings[2].injectPluck(0.74, 0.22, 50, 0); // D3 open
-      this.strings[1].injectPluck(0.40, 0.22, 43, 0); // G2 open
+      this.strings[0].injectPluck(0.52, 0.22, 38, 0.0);    // Contrabass D2
+      this.strings[1].injectPluck(0.64, 0.22, 45, 2.0);    // Cello A2
+      this.strings[2].injectPluck(0.62, 0.22, 54, -13.7);  // Viola F#3 (just 5:4)
     } else {
-      this.strings[1].injectPluck(0.48, 0.22, 43, 0); // G2 open
-      this.strings[2].injectPluck(0.64, 0.22, 50, 0); // D3 open
-      this.strings[3].injectPluck(0.72, 0.22, 57, 0); // A3 open
+      this.strings[0].injectPluck(0.48, 0.22, 38, 0.0);    // Contrabass D2
+      this.strings[1].injectPluck(0.60, 0.22, 45, 2.0);    // Cello A2
+      this.strings[2].injectPluck(0.60, 0.22, 54, -13.7);  // Viola F#3
+      this.strings[3].injectPluck(0.56, 0.22, 62, 0.0);    // Violin D4
     }
   };
 
@@ -562,68 +628,50 @@
     var b = this.smoothBeauty;
     var invB = 1.0 - b;
     var invB2 = invB * invB;
+    var conv = Math.pow(b, 1.05);
 
-    // 2D Target-Relative Tuning Compass centered on (relX=0, relY=0):
-    //   Vertical (relY): sharp above target, flat below target, dead in tune on D3 (146.83 Hz) at relY=0
-    //   Horizontal (relX): right = tense sul ponticello edge, left = airy flautando breath
-    //   Radial (invB): far-away fast bowing adds grit/roughness; near goal stays effortlessly clean
+    var px = clamp(this.smoothPtrX, 0.0, 1.0);
+    var py = clamp(this.smoothPtrY, 0.0, 1.0);
+    var rawW = [(1.0 - px) * py, px * py, (1.0 - px) * (1.0 - py), px * (1.0 - py)];
+    var maxW = Math.max(rawW[0], rawW[1], rawW[2], rawW[3], 0.01);
+
+    // 2D Target-Relative Tuning Compass + 4-corner String Quartet Convergence:
+    //   Corners: BL=Contrabass(D2), BR=Cello(A2), TL=Viola(F#3), TR=Violin(D4)
+    //   Center:  all 4 converge on a pure just-intonation D-major quartet chord
     var pitchPull = clamp(-this.smoothRelY * 2.2, -1.0, 1.0);
-    var detuneCents = pitchPull * (78.0 * invB + 14.0 * Math.abs(this.smoothRelY));
     var rightAmt = clamp(this.smoothRelX * 2.2, 0.0, 1.0);
     var leftAmt = clamp(-this.smoothRelX * 2.2, 0.0, 1.0);
 
     var beta = clamp(0.145 - 0.072 * rightAmt * invB + 0.045 * leftAmt * invB, 0.068, 0.195);
-    var outLpHz = clamp(1320.0 + 1150.0 * rightAmt * invB - 540.0 * leftAmt * invB, 720.0, 2600.0);
     var airGain = 0.0020 + (0.08 + 0.24 * leftAmt) * invB2;
-
     var cleanCap = 0.18 + 0.06 * invB;
     var speedRatio = clamp(this.smoothBowSpeed / 0.22, 0.0, 1.0);
     var farOver = invB2 * speedRatio;
-
     var rosinDepth = 0.009 + (0.14 + 0.16 * rightAmt + 0.18 * farOver) * invB2;
     var forceMult = 2.65 + (0.55 * rightAmt + 0.65 * farOver) * invB2;
     var hpHz = 16.0 + (75.0 + 55.0 * rightAmt) * invB2;
-    var vibDepth = b > 0.35 ? (b - 0.35) / 0.65 : 0.0;
+    var vibDepth = b > 0.30 ? (b - 0.30) / 0.70 : 0.0;
     var bowForce = 0.26 + 0.24 * speedRatio + 0.07 * b;
 
     var activeNow = this.active && this.smoothBowSpeed > 0.012;
     var effBowVel = this.bowDir * Math.min(this.smoothBowSpeed, cleanCap);
-    var fifthBloom = b > 0.45 ? (b - 0.45) / 0.55 : 0.0;
-    var highBloom = (b > 0.78 && this.stage >= 2) ? (b - 0.78) / 0.22 : 0.0;
 
     for (var s = 0; s < 4; s++) {
-      var sActive = false;
-      var sVel = 0.0;
-      var sMidi = OPEN_MIDI[s];
-      var sDetune = 0.0;
+      var prof = FAMILY_PROFILES[s];
+      var cornerW = Math.pow(rawW[s] / maxW, 2.4);
+      var voiceW = cornerW * (1.0 - conv) + prof.quartetWeight * conv;
+      var sActive = activeNow && voiceW > 0.14;
+      var sVel = effBowVel * clamp(voiceW, 0.15, 1.0);
+      var sDetune = pitchPull * (74.0 * invB + 14.0 * Math.abs(this.smoothRelY)) + prof.justCents * conv;
+      var outLpHz = clamp(prof.nearLpHz + 950.0 * rightAmt * invB - 420.0 * leftAmt * invB, 520.0, 2900.0);
 
-      if (s === 2) {
-        // Primary target voice: warm D3 (146.83 Hz), detuned by vertical offset
-        sActive = activeNow;
-        sVel = effBowVel;
-        sMidi = 50;
-        sDetune = detuneCents;
-      } else if (s === 1) {
-        // Sympathetic pure G2 reference fifth blooming when near
-        sActive = activeNow && fifthBloom > 0.0;
-        sVel = effBowVel * (0.36 * fifthBloom);
-        sMidi = 43;
-        sDetune = 0.0;
-      } else if (s === 3) {
-        // Gentle A3 harmonic whisper right on the goal in late stages
-        sActive = activeNow && highBloom > 0.0;
-        sVel = effBowVel * (0.20 * highBloom);
-        sMidi = 57;
-        sDetune = 0.0;
-      }
-
-      if (this.strings[s].isPizz && !sActive) continue;
+      if (this.strings[s].isPizz && (!sActive || (this.strings[s].samplesSinceOn < this.sampleRate * 0.45 && this.smoothBowSpeed < 0.14))) continue;
       this.strings[s].setBowState(
         sActive,
         sVel,
         bowForce,
         beta,
-        sMidi,
+        prof.midi,
         sDetune,
         vibDepth,
         rosinDepth,
@@ -640,6 +688,8 @@
     var targetSpd = this.active ? this.targetBowSpeed : 0.0;
     var spdCoeff = targetSpd > this.smoothBowSpeed ? this.atkBowCoeff : this.relBowCoeff;
     this.smoothBowSpeed += spdCoeff * (targetSpd - this.smoothBowSpeed);
+    this.smoothPtrX += 0.0025 * (this.targetPtrX - this.smoothPtrX);
+    this.smoothPtrY += 0.0025 * (this.targetPtrY - this.smoothPtrY);
     this.smoothRelX += 0.0025 * (this.targetRelX - this.smoothRelX);
     this.smoothRelY += 0.0025 * (this.targetRelY - this.smoothRelY);
 
@@ -663,11 +713,11 @@
       else bowSum += y;
     }
 
-    // High-contrast proximity bloom for bowing; clean steady level for pizzicato plucks
-    var bowGain = 0.040 + 0.130 * Math.pow(this.smoothBeauty, 1.15);
-    var out = bowSum * bowGain + pizzSum * 0.17;
+    // Prominent quartet chord bloom at center while keeping single corners hushed and clean
+    var bowGain = 0.036 + 0.072 * Math.pow(this.smoothBeauty, 1.05);
+    var out = bowSum * bowGain + pizzSum * 0.14;
     return fastTanh(out * 0.85);
   };
 
-  return { CelloString: CelloString, CelloSynth: CelloSynth, OPEN_MIDI: OPEN_MIDI };
+  return { CelloString: CelloString, CelloSynth: CelloSynth, OPEN_MIDI: OPEN_MIDI, FAMILY_PROFILES: FAMILY_PROFILES };
 });

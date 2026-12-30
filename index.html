@@ -170,6 +170,8 @@
       var uaPtrY = -1;
       var uaRelX = 0;
       var uaRelY = 0;
+      var uaLagX = -1;
+      var uaLagY = -1;
       var uaProx = 0;
       var uaLastPtrX = -1;
       var uaLastPtrY = -1;
@@ -178,6 +180,9 @@
       var uaBowDir = 1;
       var uaLastBowFlipT = 0;
       var uaBeauty = 0;
+      var uaOstinatoNextT = 0;
+      var uaOstinatoStep = 0;
+      var uaChoirBedVoices = [];
       var uaRipples = [];
       var uaAudioCtx = null;
       var uaMasterGain = null;
@@ -241,6 +246,8 @@
             uaCelloFallback.setControl(msg);
           } else if (msg.type === 'pluck') {
             uaCelloFallback.pluck(msg.stringIdx, msg.vel, msg.midi, msg.detuneCents);
+          } else if (msg.type === 'pluckCurrent') {
+            uaCelloFallback.pluckCurrent(msg.vel);
           } else if (msg.type === 'stageHit') {
             uaCelloFallback.triggerStageHit(msg.stage);
           } else if (msg.type === 'reset') {
@@ -290,23 +297,23 @@
 
           var eqScoop = ctx.createBiquadFilter();
           eqScoop.type = 'peaking';
-          eqScoop.frequency.value = 780;
+          eqScoop.frequency.value = 820;
           eqScoop.Q.value = 0.9;
-          eqScoop.gain.value = -5.5;
+          eqScoop.gain.value = -4.5;
 
           var eqSilk = ctx.createBiquadFilter();
           eqSilk.type = 'lowpass';
-          eqSilk.frequency.value = 1450;
+          eqSilk.frequency.value = 1850;
           eqSilk.Q.value = 0.65;
 
           uaCelloGain = ctx.createGain();
-          uaCelloGain.gain.value = 3.0;
+          uaCelloGain.gain.value = 4.0;
 
           var limiter = ctx.createDynamicsCompressor();
-          limiter.threshold.value = -6;
-          limiter.knee.value = 10;
-          limiter.ratio.value = 6;
-          limiter.attack.value = 0.003;
+          limiter.threshold.value = -4.5;
+          limiter.knee.value = 8;
+          limiter.ratio.value = 8;
+          limiter.attack.value = 0.002;
           limiter.release.value = 0.12;
 
           uaCelloInput = eqA0;
@@ -386,6 +393,8 @@
         }
         if (uaMuted) {
           uaBowSpeed = 0;
+          uaOstinatoNextT = 0;
+          releaseChoirBed(0.12);
           if (uaAudioCtx && (uaCelloWorklet || uaCelloFallback)) {
             postCelloMessage({
               type: 'control',
@@ -393,6 +402,8 @@
               beauty: uaBeauty,
               bowSpeed: 0,
               bowDir: uaBowDir,
+              ptrX: uaPtrX >= 0 ? uaPtrX : 0.5,
+              ptrY: uaPtrY >= 0 ? uaPtrY : 0.5,
               relX: uaRelX,
               relY: uaRelY,
               stage: uaStage
@@ -420,16 +431,137 @@
           uaNoiseGain.gain.setTargetAtTime(0, t, 0.05);
           return;
         }
-        var baseGains = [0.014, 0.020, 0.026, 0.030];
+        var baseGains = [0.017, 0.024, 0.031, 0.036];
         var baseFreqs = [520, 860, 1420, 460];
         var baseQs = [0.7, 1.4, 2.6, 1.1];
         var duck = 1.0 - Math.min(0.65, uaBowSpeed * 2.8);
-        var g = Math.min(0.034, ((baseGains[uaStage] || 0.014) + uaProx * 0.008) * duck);
+        var g = Math.min(0.040, ((baseGains[uaStage] || 0.017) + uaProx * 0.009) * duck);
         var f = (baseFreqs[uaStage] || 520) + uaProx * 520;
         var q = (baseQs[uaStage] || 0.7) + uaProx * 1.4;
         uaNoiseGain.gain.setTargetAtTime(g, t, 0.08);
         uaFilter.frequency.setTargetAtTime(f, t, 0.08);
         uaFilter.Q.setTargetAtTime(q, t, 0.08);
+      }
+
+      var CHOIR_J_FS4 = 369.994 * Math.pow(2.0, -13.7 / 1200.0);
+
+      function spawnChoirVoice(ctx, freqHz, peakGain, attackSec, holdSec, releaseSec, f1Hz, f2Hz, sustainOnly) {
+        if (!uaMasterGain) return null;
+        var now = ctx.currentTime;
+        var oscA = ctx.createOscillator();
+        var oscB = ctx.createOscillator();
+        oscA.type = 'sawtooth';
+        oscB.type = 'sawtooth';
+        oscA.frequency.setValueAtTime(freqHz, now);
+        oscB.frequency.setValueAtTime(freqHz, now);
+        oscA.detune.setValueAtTime(-5.5, now);
+        oscB.detune.setValueAtTime(5.5, now);
+
+        var lfo = ctx.createOscillator();
+        var lfoGain = ctx.createGain();
+        lfo.type = 'sine';
+        lfo.frequency.setValueAtTime(5.1 + Math.random() * 0.35, now);
+        lfoGain.gain.setValueAtTime(6.0, now);
+        lfo.connect(lfoGain);
+        lfoGain.connect(oscA.detune);
+        lfoGain.connect(oscB.detune);
+
+        var mix = ctx.createGain();
+        mix.gain.setValueAtTime(0.5, now);
+        oscA.connect(mix);
+        oscB.connect(mix);
+
+        var b1 = ctx.createBiquadFilter();
+        b1.type = 'bandpass'; b1.frequency.setValueAtTime(f1Hz, now); b1.Q.setValueAtTime(5.0, now);
+        var b2 = ctx.createBiquadFilter();
+        b2.type = 'bandpass'; b2.frequency.setValueAtTime(f2Hz, now); b2.Q.setValueAtTime(6.5, now);
+        var b3 = ctx.createBiquadFilter();
+        b3.type = 'bandpass'; b3.frequency.setValueAtTime(2450, now); b3.Q.setValueAtTime(8.0, now);
+        var g1 = ctx.createGain(); g1.gain.value = 1.0;
+        var g2 = ctx.createGain(); g2.gain.value = 0.55;
+        var g3 = ctx.createGain(); g3.gain.value = 0.16;
+
+        var lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass'; lp.frequency.setValueAtTime(2200, now); lp.Q.setValueAtTime(0.7, now);
+
+        var env = ctx.createGain();
+        env.gain.setValueAtTime(0.0001, now);
+        env.gain.linearRampToValueAtTime(peakGain, now + attackSec);
+
+        mix.connect(b1); b1.connect(g1); g1.connect(lp);
+        mix.connect(b2); b2.connect(g2); g2.connect(lp);
+        mix.connect(b3); b3.connect(g3); g3.connect(lp);
+        lp.connect(env);
+        env.connect(uaMasterGain);
+
+        oscA.start(now);
+        oscB.start(now);
+        lfo.start(now);
+
+        if (sustainOnly) {
+          var stopped = false;
+          return {
+            stop: function (fadeSec) {
+              if (stopped) return;
+              stopped = true;
+              var t = ctx.currentTime;
+              var f = Math.max(0.05, fadeSec || 0.6);
+              try {
+                env.gain.cancelScheduledValues(t);
+                env.gain.setValueAtTime(Math.max(env.gain.value, 0.0001), t);
+                env.gain.exponentialRampToValueAtTime(0.0001, t + f);
+                oscA.stop(t + f + 0.05);
+                oscB.stop(t + f + 0.05);
+                lfo.stop(t + f + 0.05);
+              } catch (_) {}
+            }
+          };
+        }
+
+        var relStart = now + attackSec + holdSec;
+        var endT = relStart + releaseSec;
+        env.gain.setValueAtTime(peakGain, relStart);
+        env.gain.exponentialRampToValueAtTime(0.0001, endT);
+        oscA.stop(endT + 0.05);
+        oscB.stop(endT + 0.05);
+        lfo.stop(endT + 0.05);
+        return null;
+      }
+
+      function releaseChoirBed(fadeSec) {
+        for (var i = 0; i < uaChoirBedVoices.length; i++) {
+          uaChoirBedVoices[i].stop(fadeSec);
+        }
+        uaChoirBedVoices = [];
+      }
+
+      function playChoirStage(stage) {
+        if (uaMuted || !uaAudioCtx || !uaMasterGain) return;
+        if (stage === 1) {
+          spawnChoirVoice(uaAudioCtx, 146.83, 0.075, 0.14, 0.9, 1.0, 360, 780, false);
+          spawnChoirVoice(uaAudioCtx, 220.00, 0.075, 0.14, 0.9, 1.0, 360, 780, false);
+          var b1 = spawnChoirVoice(uaAudioCtx, 146.83, 0.018, 0.35, 0, 0, 360, 780, true);
+          if (b1) uaChoirBedVoices.push(b1);
+        } else if (stage === 2) {
+          spawnChoirVoice(uaAudioCtx, 146.83, 0.068, 0.14, 1.0, 1.1, 440, 960, false);
+          spawnChoirVoice(uaAudioCtx, 220.00, 0.068, 0.14, 1.0, 1.1, 440, 960, false);
+          spawnChoirVoice(uaAudioCtx, CHOIR_J_FS4, 0.068, 0.14, 1.0, 1.1, 440, 960, false);
+          var b2 = spawnChoirVoice(uaAudioCtx, 220.00, 0.016, 0.35, 0, 0, 440, 960, true);
+          if (b2) uaChoirBedVoices.push(b2);
+        } else if (stage === 3) {
+          var v3 = [146.83, 220.00, 293.66, CHOIR_J_FS4, 440.00];
+          for (var i = 0; i < v3.length; i++) {
+            spawnChoirVoice(uaAudioCtx, v3[i], 0.055, 0.14, 1.1, 1.2, 510, 1080, false);
+          }
+          var b3 = spawnChoirVoice(uaAudioCtx, CHOIR_J_FS4, 0.014, 0.35, 0, 0, 510, 1080, true);
+          if (b3) uaChoirBedVoices.push(b3);
+        } else if (stage === 4) {
+          releaseChoirBed(0.9);
+          var v4 = [146.83, 220.00, 293.66, 329.63, CHOIR_J_FS4, 440.00];
+          for (var j = 0; j < v4.length; j++) {
+            spawnChoirVoice(uaAudioCtx, v4[j], 0.058, 0.16, 1.3, 1.5, 540, 1140, false);
+          }
+        }
       }
 
       function playTick(freq, vol, dur) {
@@ -480,17 +612,53 @@
         var fw = uaStageEl.clientWidth || window.innerWidth || 640;
         var fh = uaStageEl.clientHeight || window.innerHeight || 480;
 
+        var nowMs = (window.performance && window.performance.now) ? window.performance.now() : Date.now();
+        if (uaPtrX >= 0 && uaStage < 4) {
+          if (uaLagX < 0) { uaLagX = uaPtrX; uaLagY = uaPtrY; }
+          var follow = 0.55 - 0.45 * uaBeauty;
+          var pull = uaBeauty * uaBeauty * 0.16;
+          var aimX = uaPtrX + (uaTX - uaPtrX) * pull;
+          var aimY = uaPtrY + (uaTY - uaPtrY) * pull;
+          uaLagX += (aimX - uaLagX) * follow;
+          uaLagY += (aimY - uaLagY) * follow;
+        }
+
         uaBowSpeed *= 0.86;
         if (uaBowSpeed < 0.002) uaBowSpeed = 0;
+        var bgBowBase = 0;
+        var ostPeriod = 0;
+        var ostPat = null;
+        var ostVel = 0;
+        if (!uaMuted && uaStage >= 1 && uaStage < 4) {
+          if (uaStage === 1) { bgBowBase = 0.048; ostPeriod = 1150; ostPat = [0, 1]; ostVel = 0.28; }
+          else if (uaStage === 2) { bgBowBase = 0.078; ostPeriod = 790; ostPat = [0, 1, 2, 1]; ostVel = 0.32; }
+          else if (uaStage === 3) { bgBowBase = 0.108; ostPeriod = 555; ostPat = [0, 1, 2, 3, 2, 1]; ostVel = 0.35; }
+        }
+        var bgBow = bgBowBase > 0 ? bgBowBase * (0.76 + 0.24 * Math.sin(frameCount * (0.025 + uaStage * 0.014))) : 0;
         var hoverHum = (uaStage >= 2 && uaStage < 4 && uaProx > 0.62) ? 0.042 : 0;
-        var effBow = (!uaMuted && uaStage < 4) ? Math.max(uaBowSpeed, hoverHum) : 0;
+        var effBow = (!uaMuted && uaStage < 4) ? Math.max(uaBowSpeed, hoverHum, bgBow) : 0;
+        var effBeauty = (uaStage >= 1 && uaStage < 4 && uaBowSpeed < 0.02)
+          ? Math.max(uaBeauty, 0.35 + uaStage * 0.18)
+          : uaBeauty;
+
         if (uaAudioCtx && (uaCelloWorklet || uaCelloFallback)) {
+          if (ostPat && nowMs >= uaOstinatoNextT) {
+            var qMidi = [38, 45, 54, 62];
+            var qJust = [0.0, 2.0, -13.7, 0.0];
+            var sIdx = ostPat[uaOstinatoStep % ostPat.length];
+            uaOstinatoStep++;
+            uaOstinatoNextT = nowMs + ostPeriod;
+            if (uaBowSpeed < 0.01 && (uaOstinatoStep % 2 === 0)) uaBowDir = -uaBowDir;
+            postCelloMessage({ type: 'pluck', stringIdx: sIdx, vel: ostVel, midi: qMidi[sIdx], detuneCents: qJust[sIdx] });
+          }
           postCelloMessage({
             type: 'control',
             active: !uaMuted && uaStage < 4,
-            beauty: uaBeauty,
+            beauty: effBeauty,
             bowSpeed: effBow,
             bowDir: uaBowDir,
+            ptrX: uaPtrX >= 0 ? uaPtrX : 0.5,
+            ptrY: uaPtrY >= 0 ? uaPtrY : 0.5,
             relX: uaRelX,
             relY: uaRelY,
             stage: uaStage
@@ -504,8 +672,10 @@
           var baseAlpha = [15, 22, 30, 20][uaStage] + (uaHiccup > 0 ? 32 : 0);
           var tcx = w * uaTX;
           var tcy = h * uaTY;
-          var pcx = uaPtrX >= 0 ? uaPtrX * w : -999;
-          var pcy = uaPtrY >= 0 ? uaPtrY * h : -999;
+          var pcx = uaLagX >= 0 ? uaLagX * w : (uaPtrX >= 0 ? uaPtrX * w : -999);
+          var pcy = uaLagY >= 0 ? uaLagY * h : (uaPtrY >= 0 ? uaPtrY * h : -999);
+          var warpOn = (uaBeauty > 0.16 || uaStage >= 1);
+          var warpAmt = Math.max(uaBeauty, uaStage * 0.22);
           for (var y = 0; y < h; y++) {
             for (var x = 0; x < w; x++) {
               var i = (y * w + x) * 4;
@@ -513,16 +683,17 @@
               var a = baseAlpha * Math.random();
               if (uaPtrX >= 0) {
                 var pd = Math.hypot(x - pcx, y - pcy);
-                var pRad = 26 + uaBowSpeed * 22;
+                var pRad = 26 + uaBowSpeed * 28 + uaBeauty * 18;
                 if (pd < pRad) {
-                  a += (pRad - pd) * (0.65 + uaProx * 1.6 + uaBowSpeed * 1.4) * Math.random();
+                  a += (pRad - pd) * (0.65 + uaProx * 1.6 + uaBowSpeed * 1.6) * Math.random();
                 }
               }
-              if (uaStage >= 1 && uaStage <= 2) {
-                var dist = Math.hypot(x - tcx, y - tcy);
-                var rad = uaStage === 2 ? 46 : 36;
-                if (dist < rad) {
-                  a += (rad - dist) * (uaStage === 2 ? 2.1 : 1.0) * Math.random();
+              if (warpOn) {
+                var gDist = Math.hypot(x - tcx, y - tcy);
+                var gRad = 44 + warpAmt * 48;
+                if (gDist < gRad) {
+                  var wave = 0.5 + 0.5 * Math.sin(gDist * 0.26 - frameCount * 0.08);
+                  a += (gRad - gDist) * (0.55 + warpAmt * 1.35) * (0.55 + 0.45 * wave) * Math.random();
                 }
               }
               d[i] = v;
@@ -542,6 +713,37 @@
 
         uaFxCtx.clearRect(0, 0, fw, fh);
         if (uaStage < 4) {
+          if (uaBeauty > 0.24 || uaStage >= 1) {
+            var sAlpha = Math.min(0.32, Math.max(0, uaBeauty - 0.20) * 0.34 + uaStage * 0.05);
+            var strBy = fh * uaTY;
+            var strBx = fw * uaTX;
+            var span = Math.min(fw * 0.44, 140 + uaStage * 46);
+            uaFxCtx.strokeStyle = 'rgba(15,15,15,' + sAlpha.toFixed(3) + ')';
+            uaFxCtx.lineWidth = 0.85;
+            for (var q = 0; q < 4; q++) {
+              var yy = strBy + (q - 1.5) * 22;
+              var amp = (effBow * 42 + uaBeauty * 3.5) * uaBowDir * Math.sin(frameCount * (0.28 + q * 0.09));
+              uaFxCtx.beginPath();
+              uaFxCtx.moveTo(strBx - span, yy);
+              uaFxCtx.quadraticCurveTo(strBx, yy + amp, strBx + span, yy);
+              uaFxCtx.stroke();
+            }
+          }
+          if (uaPtrX >= 0 && uaLagX >= 0 && uaBeauty > 0.10) {
+            var lx = uaLagX * fw;
+            var ly = uaLagY * fh;
+            var rxPx = uaPtrX * fw;
+            var ryPx = uaPtrY * fh;
+            uaFxCtx.strokeStyle = 'rgba(15,15,15,' + (0.08 + 0.30 * uaBeauty).toFixed(3) + ')';
+            uaFxCtx.lineWidth = 1;
+            uaFxCtx.beginPath();
+            uaFxCtx.moveTo(lx, ly);
+            uaFxCtx.lineTo(rxPx, ryPx);
+            uaFxCtx.stroke();
+            uaFxCtx.beginPath();
+            uaFxCtx.arc(lx, ly, 4 + uaBeauty * 9, 0, Math.PI * 2);
+            uaFxCtx.stroke();
+          }
           var alive = [];
           for (var r = 0; r < uaRipples.length; r++) {
             var rp = uaRipples[r];
@@ -651,6 +853,8 @@
       uaStageEl.addEventListener('pointerleave', function () {
         uaPtrX = -1;
         uaPtrY = -1;
+        uaLagX = -1;
+        uaLagY = -1;
         uaLastPtrX = -1;
         uaLastPtrY = -1;
         uaLastPtrT = 0;
@@ -675,17 +879,27 @@
         var py = e.clientY - rect.top;
         var rx = px / rect.width;
         var ry = py / rect.height;
+        uaPtrX = rx;
+        uaPtrY = ry;
+        uaRelX = rx - uaTX;
+        uaRelY = ry - uaTY;
+        var rawClickDist = Math.hypot(uaRelX, uaRelY);
+        uaBeauty = Math.max(0, Math.min(1, Math.pow(1 - Math.min(1, rawClickDist / 0.55), 1.55) + (rawClickDist < 0.55 ? uaStage * 0.04 : 0)));
         if (e.target === uaPortal || uaPortal.contains(e.target)) {
           if (uaStage === 3) {
             uaStage = 4;
             uaBowSpeed = 0;
-            playTick(140, 0.016, 0.05);
+            uaOstinatoNextT = 0;
+            uaOstinatoStep = 0;
+            playChoirStage(4);
             postCelloMessage({
               type: 'control',
               active: false,
               beauty: 1.0,
               bowSpeed: 0,
               bowDir: uaBowDir,
+              ptrX: uaTX,
+              ptrY: uaTY,
               relX: 0,
               relY: 0,
               stage: 4
@@ -694,23 +908,31 @@
           }
           return;
         }
+        postCelloMessage({
+          type: 'control',
+          active: !uaMuted && uaStage < 4,
+          beauty: uaBeauty,
+          bowSpeed: uaBowSpeed,
+          bowDir: uaBowDir,
+          ptrX: uaPtrX,
+          ptrY: uaPtrY,
+          relX: uaRelX,
+          relY: uaRelY,
+          stage: uaStage
+        });
         var inside = Math.abs(px - rect.width * uaTX) <= Math.max(PORTAL_W * 0.65, rect.width * 0.11) && Math.abs(py - rect.height * uaTY) <= Math.max(PORTAL_H * 0.72, rect.height * 0.13);
         if (inside && uaStage < 3) {
           uaStage++;
           uaHiccup = 4;
+          uaOstinatoNextT = 0;
           uaRipples.push({ x: px, y: py, r: 6, speed: 3.4, a: 0.9, hit: true, tug: 0 });
-          if (!uaMuted) postCelloMessage({ type: 'stageHit', stage: uaStage });
+          playChoirStage(uaStage);
           syncUAUI();
         } else {
           uaHiccup = 2;
           uaRipples.push({ x: px, y: py, r: 5, speed: 2.6, a: 0.65, hit: false, tug: 1 });
-          if (uaBeauty >= 0.25) {
-            if (!uaMuted) {
-              var pDet = Math.max(-45, Math.min(45, -uaRelY * 140)) * (1 - uaBeauty);
-              postCelloMessage({ type: 'pluck', stringIdx: 2, vel: 0.28 + 0.32 * uaBeauty, midi: 50, detuneCents: pDet });
-            }
-          } else {
-            playTick(96, 0.016, 0.045);
+          if (!uaMuted) {
+            postCelloMessage({ type: 'pluckCurrent', vel: 0.45 + 0.28 * uaBeauty });
           }
         }
       });
@@ -732,6 +954,11 @@
           uaStage = 0;
           uaBowSpeed = 0;
           uaBeauty = 0;
+          uaLagX = -1;
+          uaLagY = -1;
+          uaOstinatoNextT = 0;
+          uaOstinatoStep = 0;
+          releaseChoirBed(0.2);
           uaRipples = [];
           postCelloMessage({ type: 'reset' });
           rollPortalSeed();
